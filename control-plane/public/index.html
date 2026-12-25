@@ -91,6 +91,11 @@
     .meta { margin-bottom: 20px; color: var(--muted); font-size: 13px; line-height: 1.9; overflow-wrap: anywhere; }
     code { padding: 2px 5px; border-radius: 4px; background: #f1f5f9; color: #334155; font-size: 12px; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: auto 0 0; padding-top: 16px; border-top: 1px solid #edf0f5; }
+    .monitor label { display: flex; align-items: center; margin-bottom: 8px; }
+    .monitor input[type=checkbox] { width: 16px; min-height: 16px; accent-color: var(--primary); }
+    .monitor { margin-bottom: 16px; }
+    .status[data-state="healthy"] { background: #ecfdf5; color: #047857; }
+    .status[data-state="unhealthy"], .status[data-state="crashed"] { background: #fef2f2; color: #b91c1c; }
     .status {
       display: inline-flex;
       align-items: center;
@@ -183,6 +188,21 @@
       return String(value).replace(/[&<>'"]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
     }
 
+    function monitoring(app) {
+      const seconds = app.status === "running" && app.startedAt
+        ? Math.max(0, Math.floor((Date.now() - Date.parse(app.startedAt)) / 1000)) : null;
+      const uptime = seconds === null ? "—" : `${Math.floor(seconds/3600)}h ${Math.floor(seconds/60)%60}m ${seconds%60}s`;
+      const badge = state => `<span class="status" data-state="${escapeHtml(state)}">${escapeHtml(state)}</span>`;
+      const time = value => value ? new Date(value).toLocaleString() : "Pending";
+      const events = (app.recoveryEvents || []).map(e =>
+        `<br>${time(e.at)} · ${escapeHtml(e.reason)} · ${escapeHtml(e.outcome)}`).join("");
+      return `Runtime: ${badge(app.status)} · Health: ${badge(app.healthStatus)}<br>
+        Uptime: ${uptime}<br>Last check: ${time(app.lastCheckedAt)}<br>
+        Automatic restarts: ${app.restartCount} · Failures: ${app.consecutiveFailures}<br>
+        ${app.attemptStreak >= 3 ? "Recovery paused until healthy or manually reset.<br>" : ""}
+        Recent recovery events: ${events || "None"}`;
+    }
+
     async function loadApps() {
       const applications = await request("/api/apps");
       apps.innerHTML = applications.map(app => `
@@ -193,7 +213,13 @@
             ${app.repositoryUrl ? `Repository: <code>${escapeHtml(app.repositoryUrl)}</code><br>Branch: ${escapeHtml(app.branch)}<br>` : ""}
             Container: <code>${escapeHtml(app.containerName)}</code><br>
             Port: ${app.hostPort} &rarr; ${app.containerPort}<br>
-            Status: <span class="status" data-state="${escapeHtml(app.status)}">${escapeHtml(app.status)}</span>
+            <div data-health>${monitoring(app)}</div>
+          </div>
+          <div class="monitor">
+            <label><input type="checkbox" name="autoRecovery" ${app.autoRecovery ? "checked" : ""}> Auto-recovery</label>
+            <label><input type="checkbox" name="httpEnabled" ${app.httpEnabled ? "checked" : ""}> HTTP checks</label>
+            <label>Health path <input name="healthPath" maxlength="512" value="${escapeHtml(app.healthPath)}"></label>
+            <button data-save>Save monitoring</button>
           </div>
           <p class="actions">
             <button data-action="deploy">Deploy</button>
@@ -214,6 +240,17 @@
       const id = encodeURIComponent(card.dataset.id);
       output.textContent = "Working...";
       try {
+        if (button.hasAttribute("data-save")) {
+          const field = name => card.querySelector(`[name="${name}"]`);
+          await request(`/api/apps/${id}/monitoring`, {
+            method: "PATCH", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ autoRecovery: field("autoRecovery").checked,
+              httpEnabled: field("httpEnabled").checked, healthPath: field("healthPath").value })
+          });
+          output.textContent = "Monitoring settings saved.";
+          await loadApps();
+          return;
+        }
         if (button.hasAttribute("data-open")) {
           const application = (await request(`/api/apps/${id}`));
           window.open(`http://localhost:${application.hostPort}`, "_blank", "noopener");
@@ -273,6 +310,17 @@
       } finally { button.disabled = false; }
     });
 
+    async function refreshHealth() {
+      try {
+        const byId = new Map((await request("/api/apps")).map(app => [app.id, app]));
+        for (const card of apps.querySelectorAll("article")) {
+          const app = byId.get(card.dataset.id);
+          if (app) card.querySelector("[data-health]").innerHTML = monitoring(app);
+        }
+      } catch (error) { console.warn("Monitoring refresh failed", error); }
+      finally { setTimeout(refreshHealth, 5000); }
+    }
+    if (typeof setTimeout === "function") setTimeout(refreshHealth, 5000);
     loadApps().catch(error => { output.textContent = `Error: ${error.message}`; });
   </script>
 </body>

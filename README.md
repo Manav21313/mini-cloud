@@ -204,6 +204,20 @@ npm --prefix control-plane run test:auto
 
 Integration tests submit the dashboard's actual JavaScript form handler using a minimal test DOM; they are not full browser tests. Do not run integration suites concurrently against the same registry.
 
+## V0.6 monitoring and recovery
+
+Server startup applies migration 003. Existing registrations marked running initially have a running target. Other registrations stay stopped until you use Deploy or Restart. Automatic recovery starts off for every app. Use **Save monitoring** on a card to apply its settings, or send a JSON PATCH to `/api/apps/{id}/monitoring` with any of `healthPath`, `httpEnabled` and `autoRecovery`.
+
+Docker supplies runtime state and start time. Every 10 seconds MiniCloud checks each available app, skipping work already in progress. The dashboard polls every five seconds. After 30 seconds of startup grace, the default HTTP probe expects a 2xx response within three seconds at `/`. Choose a safe read-only path such as `/health`. Only the registered published TCP port on 127.0.0.1 is used. Redirects fail. Disable HTTP checks for non-HTTP apps to monitor runtime alone.
+
+Three consecutive failed probes or observed unexpected exits trigger an automatic restart when enabled. The next two attempts wait at least one and two minutes respectively. All attempts count toward a rolling limit of three in ten minutes, including failed Docker requests. Three attempts without a healthy check pause recovery until a healthy check, manual lifecycle action or settings save resets the streak. The rolling limit still applies. A restart event records Docker accepting the operation. Check health separately to confirm recovery.
+
+Use MiniCloud Stop to persist a stopped target. Stopping a container outside MiniCloud can look like a crash. Missing containers require manual deployment. A Docker outage produces unknown health and no automatic start. Configured CLI lifecycle commands use PostgreSQL to record intent, so start the database first.
+
+To try it safely, deploy a disposable app with image `minicloud-sample`, container name `mc-recovery-demo`, container port 3000 and an unused host port. Enable recovery, save, wait for healthy, then run `docker kill mc-recovery-demo`. Watch the failures, event history, restart count and health. Use Stop to verify it stays down, then delete the demo.
+
+Run `npm --prefix control-plane run test:monitor` for local tests. With Docker running and images `postgres:17-alpine` and `node:22-bookworm-slim` available, run `npm --prefix control-plane run test:monitor:live`. This suite creates its own database and app containers on dynamically selected local ports and removes them afterward.
+
 ## Current limitations
 
 - Local, unauthenticated dashboard; no production access-control system.
@@ -212,9 +226,8 @@ Integration tests submit the dashboard's actual JavaScript form handler using a 
 - No application environment-variable management, build secrets, build arguments, Compose application deployment, or automatic redeployment. Applications such as FocusFlow still require their own service configuration for features that depend on Firebase/Spotify.
 - Docker Engine's default API builder is used; BuildKit-only features are unsupported by this build path.
 - Builds are synchronous; one registration/build runs at a time. Competing registration requests return 409. GitHub rate limits apply; public verification, clone, and build have timeouts.
-- Runtime status is container state, not HTTP readiness or health monitoring. Status updates occur during actions, startup, and explicit status requests.
 - Docker and PostgreSQL cannot share a transaction. Cleanup compensates for ordinary failures; abrupt process/machine crashes or ambiguous commits can require manual resource cleanup. Successful image tags and Docker build cache are retained.
 
 ## Future roadmap — NOT YET IMPLEMENTED
 
-Possible future milestones include application environment-variable configuration, source redeployment, authentication/private repository access, background workers and scheduling, monitoring, and scaling/load balancing. Redis, autoscaling, and Kubernetes are not implemented. These are ideas, not current capabilities or delivery commitments.
+Possible future milestones include application environment-variable configuration, source redeployment, authentication/private repository access, background workers and scheduling, and scaling/load balancing. Redis, autoscaling, and Kubernetes are not implemented. These are ideas, not current capabilities or delivery commitments.

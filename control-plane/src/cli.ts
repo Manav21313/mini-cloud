@@ -1,3 +1,4 @@
+import "./database/config.js";
 import { DockerControl } from "./docker/control.js";
 
 type Command = "start" | "deploy" | "stop" | "restart" | "status" | "logs";
@@ -28,10 +29,24 @@ Commands:
 
 export async function runCli(args = process.argv.slice(2)): Promise<void> {
   const [command, ...options] = args as [Command | undefined, ...string[]];
-  if (command === "start" || command === "deploy") console.log((await control.deploy()).message);
-  else if (command === "stop") console.log((await control.stop()).message);
-  else if (command === "restart") console.log((await control.restart()).message);
-  else if (command === "status") console.log(JSON.stringify(await control.status(), null, 2));
+  if (command === "start" || command === "deploy" || command === "stop" || command === "restart") {
+    const action = command === "start" ? "deploy" : command;
+    // Standalone CLI installations can still run without a configured registry.
+    if (!process.env.PGDATABASE) {
+      console.log((await control[action]()).message);
+      return;
+    }
+    const { migrate, pool } = await import("./database/connection.js");
+    try {
+      await migrate();
+      const { ApplicationRegistry } = await import("./applications/registry.js");
+      const { manual } = await import("./applications/lifecycle.js");
+      const name = process.env.MINICLOUD_CONTAINER ?? "minicloud-sample";
+      const app = (await new ApplicationRegistry().list()).find(item => item.containerName === name);
+      const result = app ? await manual(app, control, action) : await control[action]();
+      console.log(result?.message);
+    } finally { await pool.end(); }
+  } else if (command === "status") console.log(JSON.stringify(await control.status(), null, 2));
   else if (command === "logs") {
     const tail = parseTail(options);
     if (options.includes("--follow") || options.includes("-f")) await control.followLogs(tail);

@@ -2,8 +2,8 @@ import Docker, { Container } from "dockerode";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readdir, rm } from "node:fs/promises";
-import { tmpdir, devNull } from "node:os";
+import { lstat, mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { ApplicationRegistry, NewApplication, RegistryError } from "../applications/registry.js";
@@ -72,19 +72,22 @@ export async function clonePublicRepository(input: SourceInput, directory: strin
   const checkout = join(directory, "repository");
   const hooks = join(directory, "empty-hooks");
   await mkdir(hooks);
+  // Git for Windows cannot read Node's null device as a config file.
+  const emptyConfig = join(directory, "empty.gitconfig");
+  await writeFile(emptyConfig, "", { flag: "wx", mode: 0o600 });
   try {
     // Fixed executable/argument list, no shell, hooks, credential helpers, filters, or user Git configuration.
     await exec("git", ["-c", "credential.helper=", "-c", `core.hooksPath=${hooks}`,
       "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
       "clone", "--depth", "1", "--single-branch", "--no-tags", "--no-recurse-submodules",
       `--template=${hooks}`, "--branch", input.branch, "--", `${input.repositoryUrl}.git`, checkout], {
-      env: { PATH: process.env.PATH, HOME: directory, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: devNull,
-        GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_COUNT: "0", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
+      env: { PATH: process.env.PATH, HOME: directory, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: emptyConfig,
+        GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_COUNT: "0", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
       timeout: 120000, maxBuffer: 1024 * 1024
     });
   } catch (error) {
-    const detail = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).slice(-2000) : message(error);
-    throw new RegistryError(`Git clone failed. Check that branch '${input.branch}' exists. ${detail}`, 422);
+    const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr ?? "").trim() : "";
+    throw new RegistryError(`Git clone failed: ${(stderr || message(error)).slice(-2000)}`, 422);
   }
   return checkout;
 }

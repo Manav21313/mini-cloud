@@ -1,3 +1,5 @@
+import { Monitor } from "./monitor.js";
+import { configure, manual } from "./applications/lifecycle.js";
 import { sampleApplication } from "./database/config.js";
 import { migrate, pool } from "./database/connection.js";
 import { createReadStream } from "node:fs";
@@ -7,6 +9,7 @@ import { Application, ApplicationRegistry, NewApplication, RegistryError } from 
 import { SourceDeployer } from "./deployments/source.js";
 import { DockerControl } from "./docker/control.js";
 
+const monitor = new Monitor();
 const registry = new ApplicationRegistry();
 const sourceDeployer = new SourceDeployer(registry);
 const port = Number(process.env.CONTROL_PLANE_PORT ?? "8080");
@@ -64,9 +67,7 @@ async function runAction(application: Application, action: string): Promise<unkn
       return { application, status };
     }
     if (action === "deploy" || action === "stop" || action === "restart") {
-      const result = await control[action]();
-      Object.assign(application, await registry.setStatus(application.id, result.status.state));
-      return { application, ...result };
+      return await manual(application, control, action);
     }
   } catch (error) {
     await registry.setStatus(application.id, "error");
@@ -101,9 +102,10 @@ const server = createServer(async (request, response) => {
       const action = appRoute[2];
       if (request.method === "GET" && !action) return json(response, 200, application);
       if (request.method === "DELETE" && !action) {
-        await controlFor(application).remove();
-        await registry.delete(application.id);
-        return json(response, 200, { message: `${application.name} deleted.` });
+        return json(response, 200, await manual(application, controlFor(application), "remove"));
+      }
+      if (request.method === "PATCH" && action === "monitoring") {
+        return json(response, 200, await configure(application.id, await readJson(request)));
       }
       if ((request.method === "POST" && ["deploy", "stop", "restart"].includes(action)) ||
           (request.method === "GET" && ["status", "logs"].includes(action))) {
@@ -144,6 +146,7 @@ async function start(): Promise<void> {
     }
   }
   server.listen(port, "127.0.0.1", () => {
+    monitor.start();
     console.log(`MiniCloud dashboard: http://localhost:${port}`);
   });
 }
@@ -152,8 +155,9 @@ let closing = false;
 function shutdown(): void {
   if (closing) return;
   closing = true;
+  const stopped = monitor.stop();
   server.close(() => {
-    pool.end().catch((error: unknown) => {
+    stopped.then(() => pool.end()).catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = 1;
     });

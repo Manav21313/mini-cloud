@@ -10,6 +10,8 @@ export interface ContainerStatus {
   name: string;
   state: string;
   running: boolean;
+  containerId?: string;
+  published?: boolean;
   image: string;
   startedAt: string | null;
   url: string | null;
@@ -99,6 +101,17 @@ export class DockerControl {
     };
   }
 
+  // Recovery only acts on the inspected instance. Never recreate a missing container.
+  async recover(status: ContainerStatus): Promise<void> {
+    if (!status.containerId) throw new Error("Container missing");
+    const container = this.docker.getContainer(status.containerId);
+    const current = await container.inspect();
+    if (current.State.StartedAt !== status.startedAt || current.State.Status !== status.state)
+      throw new Error("Container changed during check");
+    if (status.running) await container.restart({ t: 10 });
+    else await container.start();
+  }
+
   async status(): Promise<ContainerStatus> {
     const container = await this.findContainer();
     if (!container) return this.missingStatus();
@@ -163,6 +176,10 @@ export class DockerControl {
       name: this.options.containerName,
       state: details.State.Status,
       running: details.State.Running,
+      containerId: details.Id,
+      published: details.NetworkSettings?.Ports?.[`${this.options.containerPort}/tcp`]?.some(
+        binding => ["127.0.0.1", "0.0.0.0"].includes(binding.HostIp) && binding.HostPort === String(this.options.hostPort)
+      ) ?? false,
       image: details.Config.Image,
       startedAt: details.State.StartedAt || null,
       url: details.State.Running ? `http://localhost:${this.options.hostPort}` : null,

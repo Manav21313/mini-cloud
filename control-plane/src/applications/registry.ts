@@ -10,6 +10,17 @@ export interface Application {
   containerPort: number;
   hostPort: number;
   status: string;
+  desiredState: "running" | "stopped";
+  healthStatus: string;
+  lastCheckedAt: Date | null;
+  startedAt: Date | null;
+  healthPath: string;
+  httpEnabled: boolean;
+  autoRecovery: boolean;
+  consecutiveFailures: number;
+  restartCount: number;
+  attemptStreak: number;
+  recoveryEvents?: { at: string; outcome: string; reason: string }[];
   createdAt: string;
   repositoryUrl: string | null;
   branch: string | null;
@@ -17,11 +28,14 @@ export interface Application {
   buildStatus: string | null;
 }
 
-export type NewApplication = Omit<Application, "id" | "status" | "createdAt" | "repositoryUrl" | "branch" | "lastDeployedAt" | "buildStatus">;
+export type NewApplication = Pick<Application, "name" | "image" | "containerName" | "containerPort" | "hostPort">;
 
 export class ApplicationRegistry {
   async list(): Promise<Application[]> {
-    const result = await pool.query(`SELECT ${columns} FROM applications ORDER BY created_at, id`);
+    const result = await pool.query(`SELECT ${columns} , (SELECT coalesce(json_agg(e), '[]') FROM (
+        SELECT attempted_at AS at, outcome, reason FROM recovery_events
+        WHERE application_id = applications.id ORDER BY attempted_at DESC LIMIT 5
+      ) e) AS "recoveryEvents" FROM applications ORDER BY created_at, id`);
     return result.rows.map(toApplication);
   }
 
@@ -60,11 +74,11 @@ export class ApplicationRegistry {
   }): Promise<Application> {
     const result = await client.query(`INSERT INTO applications
       (id, name, docker_image, container_name, container_port, host_port, status,
-       repository_url, branch, last_deployed_at, build_status)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING ${columns}`,
+       repository_url, branch, last_deployed_at, build_status, desired_state)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING ${columns}`,
       [randomUUID(), input.name, input.image, input.containerName, input.containerPort, input.hostPort,
        source?.status ?? "not created", source?.repositoryUrl ?? null, source?.branch ?? null,
-       source ? new Date() : null, source ? "succeeded" : null]);
+       source ? new Date() : null, source ? "succeeded" : null, source ? "running" : "stopped"]);
     return toApplication(result.rows[0]);
   }
 
@@ -78,8 +92,8 @@ export class ApplicationRegistry {
     await pool.query("DELETE FROM applications WHERE id = $1", [id]);
   }
 
-  async require(id: string): Promise<Application> {
-    const result = await pool.query(`SELECT ${columns} FROM applications WHERE id = $1`, [id]);
+  async require(id: string, db: Pick<PoolClient, "query"> = pool): Promise<Application> {
+    const result = await db.query(`SELECT ${columns} FROM applications WHERE id = $1`, [id]);
     if (!result.rows[0]) throw new RegistryError("Application not found", 404);
     return toApplication(result.rows[0]);
   }
@@ -109,7 +123,11 @@ function isPort(value: number): boolean {
 
 const columns = `id, name, docker_image AS image, container_name AS "containerName",
   container_port AS "containerPort", host_port AS "hostPort", status, created_at AS "createdAt",
-  repository_url AS "repositoryUrl", branch, last_deployed_at AS "lastDeployedAt", build_status AS "buildStatus"`;
+  repository_url AS "repositoryUrl", branch, last_deployed_at AS "lastDeployedAt", build_status AS "buildStatus",
+  desired_state AS "desiredState", health_status AS "healthStatus", last_checked_at AS "lastCheckedAt",
+  started_at AS "startedAt", health_path AS "healthPath", http_enabled AS "httpEnabled",
+  auto_recovery AS "autoRecovery", consecutive_failures AS "consecutiveFailures",
+  restart_count AS "restartCount", attempt_streak AS "attemptStreak"`;
 
 function toApplication(row: Omit<Application, "createdAt" | "lastDeployedAt"> & { createdAt: Date; lastDeployedAt: Date | null }): Application {
   return { ...row, createdAt: row.createdAt.toISOString(), lastDeployedAt: row.lastDeployedAt?.toISOString() ?? null };

@@ -16,6 +16,8 @@
     "test:persistence": "npm run build && node tests/persistence.cjs",
     "test:source": "npm run build && node tests/source-deployment.cjs",
     "test:projects": "npm run build && node --test tests/projects.cjs",
+    "test:monitor": "npm run build && node tests/monitor.cjs",
+    "test:monitor:live": "npm run build && node tests/monitor-live.cjs",
     "test:auto": "npm run build && node tests/auto-deployment.cjs"
   },
   "dependencies": {
