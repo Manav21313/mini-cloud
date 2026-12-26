@@ -1,4 +1,6 @@
 import { Monitor } from "./monitor.js";
+import { Collector } from "./metrics/collector.js";
+import { dashboard, ranges } from "./metrics/analytics.js";
 import { configure, manual } from "./applications/lifecycle.js";
 import { sampleApplication } from "./database/config.js";
 import { migrate, pool } from "./database/connection.js";
@@ -10,6 +12,13 @@ import { SourceDeployer } from "./deployments/source.js";
 import { DockerControl } from "./docker/control.js";
 
 const monitor = new Monitor();
+const collector = new Collector();
+const subscribers = new Set<ServerResponse>();
+function notify() {
+  for (const stream of subscribers) {
+    if (!stream.write("data: refresh\n\n")) stream.destroy();
+  }
+}
 const registry = new ApplicationRegistry();
 const sourceDeployer = new SourceDeployer(registry);
 const port = Number(process.env.CONTROL_PLANE_PORT ?? "8080");
@@ -86,6 +95,31 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (request.method === "GET" && ["/metrics.js", "/chart.js"].includes(url.pathname)) {
+      const file = url.pathname === "/metrics.js" ? "public/metrics.js" : "node_modules/chart.js/dist/chart.umd.min.js";
+      response.setHeader("content-type", "text/javascript; charset=utf-8");
+      createReadStream(resolve(__dirname, "..", file)).on("error", () => response.destroy()).pipe(response);
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/metrics/events") {
+      if (closing) return response.end();
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      response.write("retry: 3000\ndata: refresh\n\n");
+      subscribers.add(response);
+      response.on("close", () => subscribers.delete(response));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/metrics") {
+      const minutes = Number(url.searchParams.get("minutes") ?? 5);
+      if (!ranges.has(minutes)) return json(response, 400, { error: "Unsupported range" });
+      response.setHeader("cache-control", "no-store");
+      try {
+        return json(response, 200, await dashboard(collector, url.searchParams.get("app") || null, minutes));
+      } catch {
+        return json(response, 503, { error: "Metrics unavailable" });
+      }
+    }
+
     if (request.method === "POST" && url.pathname === "/api/deploy/github") {
       return json(response, 201, await sourceDeployer.deploy(await readJson(request)));
     }
@@ -147,6 +181,7 @@ async function start(): Promise<void> {
   }
   server.listen(port, "127.0.0.1", () => {
     monitor.start();
+    collector.start(notify);
     console.log(`MiniCloud dashboard: http://localhost:${port}`);
   });
 }
@@ -155,7 +190,8 @@ let closing = false;
 function shutdown(): void {
   if (closing) return;
   closing = true;
-  const stopped = monitor.stop();
+  for (const stream of subscribers) stream.end();
+  const stopped = Promise.all([monitor.stop(), collector.stop()]);
   server.close(() => {
     stopped.then(() => pool.end()).catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));

@@ -2,7 +2,7 @@
 // Leaves Pineapple (running) and Banana (stopped) registered for inspection.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { once } = require('node:events');
+const stopServer = require('./stop-server.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { pool } = require('../dist/database/connection.js');
@@ -29,15 +29,7 @@ async function start() {
   }
   throw Error(`Server did not start: ${output}`);
 }
-async function stop() {
-  if (!server || server.exitCode !== null) return;
-  const exited = once(server, 'exit');
-  server.kill('SIGTERM');
-  const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
-  const [code] = await exited;
-  clearTimeout(timer);
-  assert.equal(code, 0, 'Control plane should shut down gracefully');
-}
+const stop = () => stopServer(server);
 async function dbRow(id) {
   return (await pool.query('SELECT * FROM applications WHERE id = $1',[id])).rows[0];
 }
@@ -56,7 +48,8 @@ async function dashboard(expectedStatuses) {
   const context = {document:{querySelector:id=>elements[id]},fetch:(route,options)=>fetch(base+route,options),console};
   await vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1]+'\nloadApps();',context);
   for(const [name,status] of Object.entries(expectedStatuses)) {
-    assert.match(elements['#apps'].innerHTML,new RegExp(`<h3>${name}</h3>[\\s\\S]*?class="status">${status}</span>`));
+    const card = elements["#apps"].innerHTML.split("</article>").find(html=>html.includes(`<h3>${name}</h3>`));
+    assert.ok(card?.includes(`Runtime: <span class="status" data-state="${status}">${status}</span>`), name);
   }
 }
 async function register(name, hostPort) {

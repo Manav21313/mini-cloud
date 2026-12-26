@@ -1,7 +1,7 @@
 // Live GitHub + Docker + PostgreSQL integration test. Uses disposable test apps.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { once } = require('node:events');
+const stopServer = require('./stop-server.cjs');
 const { createServer } = require('node:net');
 const { writeFile, readdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -28,11 +28,7 @@ async function start() {
   for(let i=0;i<100;i++){if(server.exitCode!==null)throw Error(output);if(output.includes('MiniCloud dashboard:'))return;await pause(100);}
   throw Error(output);
 }
-async function stop() {
-  if(!server||server.exitCode!==null)return;
-  const done=once(server,'exit');server.kill('SIGTERM');
-  const timer=setTimeout(()=>server.kill('SIGKILL'),10000);const [code]=await done;clearTimeout(timer);assert.equal(code,0);
-}
+const stop = () => stopServer(server);
 async function html() {
   for(let i=0;i<50;i++) {try {const r=await fetch('http://127.0.0.1:3010');assert.equal(r.status,200);assert.match(await r.text(),/Hello World/i);return;}catch(e){if(i===49)throw e;await pause(100);}}
 }

@@ -123,6 +123,8 @@ CMD ["nginx", "-g", "daemon off;"]
 WORKDIR /app
 ${copyManifest}RUN ${install} --omit=dev --no-audit --no-fund
 COPY . .
+# Windows build contexts can omit directory traversal bits required by USER node.
+RUN find . -path ./node_modules -prune -o -type d -exec chmod a+rx {} +
 ENV NODE_ENV=production
 ENV PORT=${containerPort}
 ENV HOST=0.0.0.0

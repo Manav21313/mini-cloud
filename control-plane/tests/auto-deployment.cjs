@@ -1,7 +1,7 @@
 // Live integration test. Leaves the requested public FocusFlow app on localhost:3006.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { once } = require('node:events');
+const stopServer = require('./stop-server.cjs');
 const { readFile, writeFile, readdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -20,11 +20,7 @@ async function start(){
  server.stdout.on('data',c=>output+=c);server.stderr.on('data',c=>output+=c);
  for(let i=0;i<100;i++){if(server.exitCode!==null)throw Error(output);if(output.includes('MiniCloud dashboard:'))return;await delay(100);}throw Error(output);
 }
-async function stop(){
- if(!server||server.exitCode!==null)return;
- const done=once(server,'exit');server.kill('SIGTERM');const timer=setTimeout(()=>server.kill('SIGKILL'),10000);
- const [code]=await done;clearTimeout(timer);assert.equal(code,0);
-}
+const stop = () => stopServer(server);
 async function api(route,method='GET',body,expected=200){
  const r=await fetch(base+route,{method,headers:body?{'content-type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});
  const data=await r.json();assert.equal(r.status,expected,JSON.stringify(data));return data;

@@ -140,12 +140,37 @@
       article { padding: 20px; }
       pre { padding: 16px; }
     }
+    nav { display:flex; gap:20px; border-bottom:1px solid var(--border); margin-bottom:24px; }
+    nav button { background:none; padding:10px 2px; border:0; border-bottom:3px solid transparent; border-radius:0; }
+    nav button[aria-pressed=true] { color:var(--primary); border-color:currentColor; }
+    #applications > p { color:var(--muted); }
+    .filters { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; }
+    .filters h1 { margin:0 auto 0 0; }
+    .filters select { max-width:220px; padding:10px; border:1px solid var(--border); border-radius:7px; background:white; color:var(--text); }
+    #summary,.plots { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); }
+    #resources article { padding:16px; }
+    #resources h2 { margin:0 0 10px; font-size:16px; }
+    #resources small,#summary { color:var(--muted); font-size:13px; }
+    #summary strong { color:var(--text); font-size:20px; }
+    .plots { grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr)); margin:16px 0; }
+    .plot { position:relative; height:215px; }
+    .scroll { overflow:auto; }
+    #resources table { border-collapse:collapse; width:100%; font-size:14px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    #resources :is(td,th) { text-align:right; border-top:1px solid var(--border); padding:9px; }
+    #resources :is(td,th):first-child { text-align:left; }
+    #resources th { color:var(--muted); font-size:12px; }
+    #resources .warning { color:#92400e; background:#fffbeb; }
     @media (prefers-reduced-motion: reduce) {
       input, button { transition: none; }
     }
   </style>
 </head>
 <body>
+  <nav aria-label="Dashboard">
+    <button id="manage" aria-pressed="true">Applications</button>
+    <button id="observe" aria-pressed="false">Monitoring</button>
+  </nav>
+  <section id="applications">
   <h1>Applications</h1>
   <p>Register and manage Docker applications from one control plane.</p>
 
@@ -172,6 +197,37 @@
   <div id="apps" class="apps"></div>
   <h2>Output</h2>
   <pre id="output">Ready.</pre>
+  </section>
+  <section id="resources" hidden>
+    <div class="filters">
+      <h1>Monitoring</h1>
+      <span id="connection" class="status" role="status">Connecting</span>
+      <select id="scope" aria-label="Application"><option value="">All applications</option></select>
+      <select id="range" aria-label="Time range">
+        <option value="5">Last 5 minutes</option><option value="30">Last 30 minutes</option>
+        <option value="60">Last hour</option><option value="1440">Last 24 hours</option>
+      </select>
+    </div>
+    <div id="summary"></div>
+    <p><small id="description"></small></p>
+    <article>
+      <h2>Current readings</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Application</th><th>Health</th><th>CPU</th><th>Used / limit (MB)</th><th>Memory</th><th>Uptime</th><th>Resource warnings</th></tr></thead>
+        <tbody id="readings"></tbody>
+      </table></div>
+      <small id="limits"></small>
+    </article>
+    <div class="plots" id="plots"></div>
+    <article>
+      <h2>Historical statistics</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Metric</th><th>Samples</th><th>Mean</th><th>Peak</th><th>Std. dev.</th><th>P95</th></tr></thead>
+        <tbody id="statistics"></tbody>
+      </table></div>
+      <small>Statistics use individual measurements. Sample standard deviation needs at least two values.</small>
+    </article>
+  </section>
 
   <script>
     const apps = document.querySelector("#apps");
@@ -312,6 +368,7 @@
 
     async function refreshHealth() {
       try {
+        if (document.querySelector("#applications")?.hidden) return;
         const byId = new Map((await request("/api/apps")).map(app => [app.id, app]));
         for (const card of apps.querySelectorAll("article")) {
           const app = byId.get(card.dataset.id);
@@ -323,5 +380,7 @@
     if (typeof setTimeout === "function") setTimeout(refreshHealth, 5000);
     loadApps().catch(error => { output.textContent = `Error: ${error.message}`; });
   </script>
+  <script src="/chart.js"></script>
+  <script src="/metrics.js"></script>
 </body>
 </html>

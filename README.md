@@ -10,6 +10,7 @@ A self-hosted cloud deployment platform that can deploy and manage Docker applic
 - Deploy from public GitHub repositories using an existing root Dockerfile.
 - Automatically detect supported Vite and basic Node.js projects without a Dockerfile, generating temporary build configuration.
 - Use Docker-based application isolation and configurable host/container port mappings.
+- Monitor application health, recover crashed containers, and explore live resource use and historical statistics.
 
 ## Architecture
 
@@ -217,6 +218,55 @@ Use MiniCloud Stop to persist a stopped target. Stopping a container outside Min
 To try it safely, deploy a disposable app with image `minicloud-sample`, container name `mc-recovery-demo`, container port 3000 and an unused host port. Enable recovery, save, wait for healthy, then run `docker kill mc-recovery-demo`. Watch the failures, event history, restart count and health. Use Stop to verify it stays down, then delete the demo.
 
 Run `npm --prefix control-plane run test:monitor` for local tests. With Docker running and images `postgres:17-alpine` and `node:22-bookworm-slim` available, run `npm --prefix control-plane run test:monitor:live`. This suite creates its own database and app containers on dynamically selected local ports and removes them afterward.
+
+## V0.7 resource monitoring
+
+Keep your existing root `.env`. From the repository root, with Docker running, install the locked dependencies including Chart.js and apply migration 004.
+
+```sh
+npm --prefix control-plane ci
+docker compose up -d --wait postgres
+npm --prefix control-plane run migrate
+npm --prefix control-plane start
+```
+
+Use `npm.cmd` in Windows PowerShell if execution policy blocks `npm.ps1`. Startup also applies pending migrations. Use the supplied PostgreSQL 17 service or PostgreSQL 14+ for `date_bin`. Run one control plane per database.
+
+Open <http://localhost:8080> and select **Monitoring**. Deploy a registered app from **Applications** if none are running. Allow two five-second samples for rates. Select an app and a range, hover to compare values and click legend items to hide or show a line. Stop one of two running apps and confirm its current readings disappear while its history remains. Restart MiniCloud and check the same range again.
+
+### What the numbers mean
+
+- The control plane reads Docker Engine one-shot stats for registered running containers. Five concurrent readers share a five-second schedule. A slow sweep skips overlapping ticks. The collector never changes health, desired state or recovery counters.
+- CPU is the change in container CPU time divided by the change in system CPU time, multiplied by online CPUs and 100. One busy core is 100%. Memory is Docker's raw usage in decimal MB, including cache. Docker may report the VM or host limit for an unrestricted container. Memory percentage requires a positive limit.
+- Network counters sum interfaces and block I/O counters sum device reads and writes. Rates are bytes per elapsed second. Uptime starts at Docker's latest start time. A reset, restart, missing counter or long gap breaks the affected rate series. Unsupported disk counters may stay blank. A dash or chart gap indicates missing data.
+- Cards show current counts and totals for available samples. Unhealthy includes crashes. Starting, stopped, runtime-only and unknown states are outside the healthy/unhealthy counts. Recovery attempts include all recorded outcomes in the selected range.
+- Charts average selected observations in 5, 10, 20 or 480 second intervals, respectively, for 5 minutes, 30 minutes, an hour or a day. Each series has at most 180 points. Dashed lines average three adjacent nonempty buckets. For all apps, the charts pool observations across containers. Select a single app to isolate its trend.
+- PostgreSQL computes mean, maximum, sample standard deviation and interpolated 95th percentile on individual non-null observations before chart aggregation. Standard deviation requires two values. No history is collected while the control plane is offline.
+
+### Settings and storage
+
+Optional integer settings in the root `.env` take effect after restart.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `METRICS_RETENTION_DAYS` | 7 | Keep 1–3650 days. Cleanup runs at startup and hourly in batches of 5,000. |
+| `METRICS_CPU_WARN_PCT` | 90 | CPU threshold, 1–100000 |
+| `METRICS_MEMORY_WARN_PCT` | 85 | Memory threshold, 1–100 |
+| `METRICS_WARN_SAMPLES` | 6 | Consecutive high readings required, 2–120 |
+
+Warnings clear on a low or missing reading. Streaks reset on restart. Warnings have no effect on scaling or recovery. At five seconds per sample, allow up to 120,960 rows per continuously running app each week. Deleting a registration removes its history.
+
+`GET /api/metrics?minutes=30&app=minicloud-sample` returns status, current measurements, thresholds, range statistics and chart buckets. Omit `app` for all registrations. `GET /api/metrics/events` sends a refresh signal on connection and after each sweep. EventSource reconnects and reloads the selected window. Chart.js is served locally. Docker and PostgreSQL access stay on the server.
+
+### Tests
+
+```sh
+npm --prefix control-plane run test:metrics
+npm --prefix control-plane run test:metrics:live
+npm --prefix control-plane run test:monitor:live
+```
+
+Both live tests require the Docker images listed in the V0.6 section. They use disposable PostgreSQL and application containers. To include browser checks, make `playwright-core` available to Node and set `METRICS_BROWSER` to the path of a Chromium-based browser executable. The metrics suite checks live charts, filters and reconnection when this option is enabled.
 
 ## Current limitations
 

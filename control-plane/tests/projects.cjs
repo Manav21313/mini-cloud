@@ -36,6 +36,7 @@ test('Vite with no lockfile uses npm install and supports a TypeScript pre-build
 test('Node start command is preserved; production dependencies and PORT are configured',()=>fixture({'package.json':{scripts:{start:'node src/server.js'}},'src/server.js':'require("node:http")','package-lock.json':{}},async dir=>{
   assert.equal((await prepareProject(dir,3020)).projectType,'Node.js');const file=await readFile(path.join(dir,'Dockerfile'),'utf8');
   assert.match(file,/npm ci --omit=dev/);assert.match(file,/ENV PORT=3020/);assert.match(file,/CMD \["npm", "start"\]/);assert.match(file,/USER node/);
+  assert.match(file,/COPY \. \.[\s\S]*-type d -exec chmod a\+rx[\s\S]*USER node/);
 }));
 test('Node default server.js entrypoint and npm shrinkwrap are supported',()=>fixture({'package.json':{},'server.js':'require("node:http")','npm-shrinkwrap.json':{}},async dir=>{
   const result=await prepareProject(dir,3000);assert.equal(result.projectType,'Node.js');assert.match(result.detectionReason,/default server.js/);assert.match(await readFile(path.join(dir,'Dockerfile'),'utf8'),/npm-shrinkwrap.json/);

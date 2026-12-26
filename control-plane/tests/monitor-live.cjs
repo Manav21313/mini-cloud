@@ -42,7 +42,8 @@ async function suite() {
     const port = await freePort();
     base = 'http://127.0.0.1:' + port + '/api/apps/' + id;
     child = spawn(process.execPath, [require.resolve('../dist/server.js')], {
-      env: { ...process.env, CONTROL_PLANE_PORT: String(port) }, stdio: ['ignore','pipe','inherit']
+      env: { ...process.env, CONTROL_PLANE_PORT: String(port),
+        METRICS_MEMORY_WARN_PCT:'1', METRICS_WARN_SAMPLES:'2' }, stdio: ['ignore','pipe','inherit']
     });
     for (let i=0; i<100; i++) {
       if (child.exitCode !== null) throw Error('Server exited');
@@ -72,7 +73,7 @@ async function suite() {
       const published = String(await freePort());
       container = await docker.createContainer({ name: schema, Image:'node:22-bookworm-slim',
         Cmd:['node','-e', "require('http').createServer((q,r)=>{if(q.url!='/hang')r.end('ok')}).listen(3000)"],
-        ExposedPorts:{'3000/tcp':{}}, HostConfig:{PortBindings:{'3000/tcp':[{HostIp:'127.0.0.1',HostPort:published}]}} });
+        ExposedPorts:{'3000/tcp':{}}, HostConfig:{Memory:256*1024*1024,PortBindings:{'3000/tcp':[{HostIp:'127.0.0.1',HostPort:published}]}} });
       await container.start();
       const port = (await container.inspect()).NetworkSettings.Ports['3000/tcp'][0].HostPort;
       await pool.query("UPDATE applications SET host_port=$1,docker_image='node:22-bookworm-slim'", [port]);
@@ -84,6 +85,12 @@ async function suite() {
       console.log('PASS startup grace, waiting for scheduled health checks');
       for(let i=0; i<50 && (await read()).healthStatus!=='healthy'; i++) await wait(1000);
       assert.equal((await read()).healthStatus,'healthy');
+      const metrics = async()=> (await fetch(new URL('/api/metrics',base))).json();
+      const warning = await metrics();
+      assert.equal(warning.apps[0].latest.memoryWarning,true);
+      assert.equal(warning.apps[0].health_status,'healthy');
+      assert.equal(warning.history.attempts,0);
+      console.log('PASS sustained memory warning leaves application healthy without triggering recovery');
       await api('monitoring',{healthPath:'/hang'});
       await stop();
       const before = Date.now();
@@ -111,6 +118,7 @@ async function suite() {
       assert.equal((await read()).restartCount,2);
       assert.ok((await container.inspect()).State.Running);
       assert.equal((await registry.list())[0].recoveryEvents[0].outcome,'restarted');
+      assert.equal((await metrics()).history.attempts,2);
       console.log('PASS Docker outage, lock exclusion, crash, control-plane restart and recovery');
       await api('stop');
       await stop();

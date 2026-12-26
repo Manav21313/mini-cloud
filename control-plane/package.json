@@ -18,9 +18,12 @@
     "test:projects": "npm run build && node --test tests/projects.cjs",
     "test:monitor": "npm run build && node tests/monitor.cjs",
     "test:monitor:live": "npm run build && node tests/monitor-live.cjs",
+    "test:metrics": "npm run build && node tests/metrics.cjs",
+    "test:metrics:live": "npm run build && node tests/metrics-live.cjs",
     "test:auto": "npm run build && node tests/auto-deployment.cjs"
   },
   "dependencies": {
+    "chart.js": "^4.6.4",
     "dockerode": "^4.0.7",
     "pg": "^8.23.1"
   },
