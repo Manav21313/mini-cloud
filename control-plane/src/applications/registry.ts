@@ -9,6 +9,9 @@ export interface Application {
   containerName: string;
   containerPort: number;
   hostPort: number;
+  proxied: boolean;
+  managedId?: string;
+  activeVersion: number | null;
   status: string;
   desiredState: "running" | "stopped";
   healthStatus: string;
@@ -35,7 +38,7 @@ export class ApplicationRegistry {
     const result = await pool.query(`SELECT ${columns} , (SELECT coalesce(json_agg(e), '[]') FROM (
         SELECT attempted_at AS at, outcome, reason FROM recovery_events
         WHERE application_id = applications.id ORDER BY attempted_at DESC LIMIT 5
-      ) e) AS "recoveryEvents" FROM applications ORDER BY created_at, id`);
+      ) e) AS "recoveryEvents" FROM applications WHERE NOT proxied OR active_version IS NOT NULL ORDER BY created_at, id`);
     return result.rows.map(toApplication);
   }
 
@@ -46,6 +49,8 @@ export class ApplicationRegistry {
   async withRegistration<T>(input: NewApplication, work: (client: PoolClient) => Promise<T>): Promise<T> {
     this.validate(input);
     const client = await pool.connect();
+    const disconnected = (error: Error) => console.warn("Registration session lost",error.message);
+    client.on("error",disconnected);
     try {
       await client.query("BEGIN");
       // One registration/build at a time; fail fast rather than hold requests in a queue.
@@ -65,20 +70,21 @@ export class ApplicationRegistry {
       }
       throw error;
     } finally {
+      client.off("error",disconnected);
       client.release();
     }
   }
 
   async insert(input: NewApplication, client: PoolClient, source?: {
-    repositoryUrl: string; branch: string; status: string;
+    repositoryUrl: string; branch: string; status: string; id?: string; healthPath?: string;
   }): Promise<Application> {
     const result = await client.query(`INSERT INTO applications
       (id, name, docker_image, container_name, container_port, host_port, status,
-       repository_url, branch, last_deployed_at, build_status, desired_state)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING ${columns}`,
-      [randomUUID(), input.name, input.image, input.containerName, input.containerPort, input.hostPort,
+       repository_url, branch, last_deployed_at, build_status, desired_state, proxied, health_path)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING ${columns}`,
+      [source?.id ?? randomUUID(), input.name, input.image, input.containerName, input.containerPort, input.hostPort,
        source?.status ?? "not created", source?.repositoryUrl ?? null, source?.branch ?? null,
-       source ? new Date() : null, source ? "succeeded" : null, source ? "running" : "stopped"]);
+       source ? new Date() : null, source ? "succeeded" : null, source ? "running" : "stopped", Boolean(source?.id), source?.healthPath ?? "/"]);
     return toApplication(result.rows[0]);
   }
 
@@ -121,7 +127,9 @@ function isPort(value: number): boolean {
   return Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
-const columns = `id, name, docker_image AS image, container_name AS "containerName",
+const columns = `id, proxied, active_version AS "activeVersion",
+  CASE WHEN proxied THEN (SELECT container_id FROM deployments
+    WHERE application_id=applications.id AND version=applications.active_version) END AS "managedId", name, docker_image AS image, container_name AS "containerName",
   container_port AS "containerPort", host_port AS "hostPort", status, created_at AS "createdAt",
   repository_url AS "repositoryUrl", branch, last_deployed_at AS "lastDeployedAt", build_status AS "buildStatus",
   desired_state AS "desiredState", health_status AS "healthStatus", last_checked_at AS "lastCheckedAt",

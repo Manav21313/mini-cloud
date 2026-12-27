@@ -13,8 +13,9 @@ const { ApplicationRegistry, RegistryError } = require('../dist/applications/reg
 const { SourceDeployer, clonePublicRepository, sourceInput, sourceContainerName } = require('../dist/deployments/source.js');
 const docker = new Docker();
 const registry = new ApplicationRegistry();
+const appPort = Number(process.env.SOURCE_TEST_PORT || 3010);
 const base = 'http://127.0.0.1:8083';
-const good = {name:'V04 GitHub Test',repositoryUrl:'https://github.com/crccheck/docker-hello-world',branch:'master',containerPort:8000,hostPort:3010};
+const good = {name:'V04 GitHub Test',repositoryUrl:'https://github.com/crccheck/docker-hello-world',branch:'master',containerPort:8000,hostPort:appPort};
 let server, app, ui;
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 async function api(route, method='GET', body, code=200) {
@@ -30,7 +31,7 @@ async function start() {
 }
 const stop = () => stopServer(server);
 async function html() {
-  for(let i=0;i<50;i++) {try {const r=await fetch('http://127.0.0.1:3010');assert.equal(r.status,200);assert.match(await r.text(),/Hello World/i);return;}catch(e){if(i===49)throw e;await pause(100);}}
+  for(let i=0;i<50;i++) {try {const r=await fetch('http://127.0.0.1:'+appPort);assert.equal(r.status,200);assert.match(await r.text(),/Hello World/i);return;}catch(e){if(i===49)throw e;await pause(100);}}
 }
 async function dashboard() {
   const html=await(await fetch(base)).text();
@@ -55,7 +56,7 @@ async function failure(body,expected,pattern) {
   const before=await artifacts();const result=await api('/api/deploy/github','POST',body,expected);assert.match(result.error,pattern);
   assert.deepEqual(await artifacts(),before,'Failed request must not leave rows, containers, tagged images, or checkout directories');
 }
-(async()=>{
+module.exports=(async()=>{
   assert.equal(sourceInput({...good,branch:''}).branch,'main');
   for(const url of ['http://github.com/a/b','https://github.com.evil.com/a/b','https://user:pass@github.com/a/b','https://github.com/a/b/tree/main','file:///tmp/repo','https://github.com/a/b?x=1','https://github.com/a/b#x','https://github.com/a/../b']) {
     assert.throws(()=>sourceInput({...good,repositoryUrl:url}));
@@ -72,19 +73,19 @@ async function failure(body,expected,pattern) {
   assert.match(app.image,/^minicloud-source:[0-9a-f-]+$/);assert.equal(app.buildStatus,'succeeded');assert.equal(app.repositoryUrl,good.repositoryUrl);assert.equal(app.branch,'master');assert.ok(app.lastDeployedAt);
   assert.ok(ui.elements['#apps'].innerHTML.includes(`<h3>${good.name}</h3>`));
   const row=(await pool.query('SELECT * FROM applications WHERE id=$1',[app.id])).rows[0];assert.equal(row.docker_image,app.image);assert.equal(row.repository_url,good.repositoryUrl);
-  await html();await uiAction('open');assert.equal(ui.context.opened,'http://localhost:3010');
+  await html();await uiAction('open');assert.equal(ui.context.opened,'http://localhost:'+appPort);
   assert.equal((await artifacts()).temp.length,0);
   console.log('PASS actual dashboard form → public GitHub clone → Docker build → container → SQL → localhost/open URL');
 
   await failure({...good,name:'Invalid URL',repositoryUrl:'https://example.com/a/b'},400,/public repository URL/);
   await failure({...good,name:'Bad Port',hostPort:70000},400,/ports|hostPort/i);
-  await failure({...good,name:'No Dockerfile',repositoryUrl:'https://github.com/octocat/Hello-World',hostPort:3011},422,/Dockerfile/);
-  await failure({...good,name:'No Branch',branch:'minicloud-no-such-branch-04',hostPort:3011},422,/Git clone failed/);
-  await failure({...good,hostPort:3011},409,/already registered/);
-  await failure({...good,name:'V04-GitHub-Test',hostPort:3011},409,/already registered/);
+  await failure({...good,name:'No Dockerfile',repositoryUrl:'https://github.com/octocat/Hello-World',hostPort:appPort+1},422,/Dockerfile/);
+  await failure({...good,name:'No Branch',branch:'minicloud-no-such-branch-04',hostPort:appPort+1},422,/Git clone failed/);
+  await failure({...good,hostPort:appPort+1},409,/already registered/);
+  await failure({...good,name:'V04-GitHub-Test',hostPort:appPort+1},409,/already registered/);
   await failure({...good,name:'Port Conflict'},409,/already registered/);
-  const occupied=createServer();await new Promise(resolve=>occupied.listen(3011,'127.0.0.1',resolve));
-  try{await failure({...good,name:'Occupied Host Port',hostPort:3011},409,/already in use/);}finally{await new Promise(resolve=>occupied.close(resolve));}
+  const occupied=createServer();await new Promise(resolve=>occupied.listen(appPort+1,'127.0.0.1',resolve));
+  try{await failure({...good,name:'Occupied Host Port',hostPort:appPort+1},409,/already in use/);}finally{await new Promise(resolve=>occupied.close(resolve));}
   console.log('PASS invalid URLs/ports, missing Dockerfile/branch, duplicate application/container names, registered and externally occupied ports');
 
   // Real Docker failure: clone the same public repo, then inject a deterministic invalid
@@ -94,21 +95,21 @@ async function failure(body,expected,pattern) {
     await writeFile(path.join(checkout,'Dockerfile'),'FROM busybox:latest\nRUN echo "intentional V04 build failure" && exit 42\n');return checkout;
   });
   const before=await artifacts();
-  await assert.rejects(failing.deploy({...good,name:'Build Failure Test',hostPort:3011}),error=>/Docker build failed/.test(error.message)&&/intentional V04 build failure/.test(error.message));
+  await assert.rejects(failing.deploy({...good,name:'Build Failure Test',hostPort:appPort+1}),error=>/Docker build failed/.test(error.message)&&/intentional V04 build failure/.test(error.message));
   assert.deepEqual(await artifacts(),before);
   console.log('PASS real Docker build failure returns build output and leaves no broken rows/containers/tagged images/checkouts');
 
   const brokenRegistry=new ApplicationRegistry();
   brokenRegistry.insert=async()=>{throw Error('Intentional database write failure');};
   const beforeDatabaseFailure=await artifacts();
-  await assert.rejects(new SourceDeployer(brokenRegistry,docker).deploy({...good,name:'Database Failure Test',hostPort:3011}),/Intentional database write failure/);
+  await assert.rejects(new SourceDeployer(brokenRegistry,docker).deploy({...good,name:'Database Failure Test',hostPort:appPort+1}),/Intentional database write failure/);
   assert.deepEqual(await artifacts(),beforeDatabaseFailure);
-  console.log('PASS database save failure removes the new running container and generated image');
+  console.log('PASS registration write failure leaves no container or generated image');
 
   let allowClone, entered;
   const gate=new Promise(resolve=>allowClone=resolve), enteredClone=new Promise(resolve=>entered=resolve);
   const blocked=new SourceDeployer(registry,docker,async()=>{entered();await gate;throw new RegistryError('Intentional clone cancellation',422);});
-  const pending=blocked.deploy({...good,name:'Concurrent Registration Test',hostPort:3011});
+  const pending=blocked.deploy({...good,name:'Concurrent Registration Test',hostPort:appPort+1});
   await enteredClone;
   try {
     await api('/api/apps','POST',{name:'Competing Registration',image:'minicloud-sample',containerName:'competing-registration',containerPort:3000,hostPort:3012},409);
@@ -132,5 +133,5 @@ async function failure(body,expected,pattern) {
   console.log('PASS control-plane restart preserves source metadata and runtime status; existing stop/restart/status/logs/delete work');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
   if(app){try{await api(`/api/apps/${app.id}`,'DELETE');await docker.getImage(app.image).remove();}catch(error){console.error('Test cleanup:',error.message);}}
-  await stop();await pool.end();
+  await stop();if(!process.env.SOURCE_TEST_ISOLATED)await pool.end();
 });

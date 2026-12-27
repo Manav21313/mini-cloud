@@ -20,7 +20,7 @@ export async function migrate(): Promise<void> {
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
       version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
-    for (const version of ["001_applications", "002_source_deployments", "003_monitoring", "004_container_metrics"]) {
+    for (const version of ["001_applications", "002_source_deployments", "003_monitoring", "004_container_metrics", "005_deployments"]) {
       const applied = await client.query("SELECT version FROM schema_migrations WHERE version = $1", [version]);
       if (applied.rowCount === 0) {
         await client.query(await readFile(resolve(__dirname, "..", "..", "migrations", `${version}.sql`), "utf8"));

@@ -1,12 +1,16 @@
-import Docker, { Container } from "dockerode";
+import Docker from "dockerode";
+import { PoolClient } from "pg";
+import { locked, validPath } from "../applications/lifecycle.js";
+import { begin, checkoutDirectory, Deployment, fail, transaction } from "./history.js";
+import { bind, close } from "./proxy.js";
+import { activate, launch, removeOwned, rollback, tag } from "./rollout.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createServer } from "node:net";
-import { ApplicationRegistry, NewApplication, RegistryError } from "../applications/registry.js";
+
+import { Application, ApplicationRegistry, NewApplication, RegistryError } from "../applications/registry.js";
 import { prepareProject } from "./projects.js";
 import { DockerControl } from "../docker/control.js";
 
@@ -58,7 +62,7 @@ export async function clonePublicRepository(input: SourceInput, directory: strin
   let response: Response;
   try {
     response = await fetch(`https://api.github.com/repos/${input.repositoryUrl.slice("https://github.com/".length)}`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "MiniCloud/0.4" },
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "MiniCloud/0.8" },
       redirect: "error", signal: AbortSignal.timeout(15000)
     });
   } catch {
@@ -92,15 +96,17 @@ export async function clonePublicRepository(input: SourceInput, directory: strin
   return checkout;
 }
 
-async function checkHostPort(hostPort: number): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const probe = createServer();
-    probe.once("error", () => reject(new RegistryError(`Host port ${hostPort} is already in use or unavailable`, 409)));
-    probe.listen({ host: "127.0.0.1", port: hostPort, exclusive: true }, () => probe.close(error => error ? reject(error) : resolve()));
+export async function commitSha(checkout: string) {
+  const { stdout } = await exec("git", ["-C", checkout, "rev-parse", "--verify", "HEAD^{commit}"], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(checkout, "..", "empty.gitconfig") },
+    timeout: 10000
   });
+  const sha = stdout.trim();
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) throw new RegistryError("Could not identify the Git commit", 422);
+  return sha;
 }
 
-async function buildImage(docker: Docker, checkout: string, image: string, attempt: string): Promise<string> {
+async function buildImage(docker: Docker, checkout: string, image: string, attempt: string) {
   let dockerfile;
   try { dockerfile = await lstat(join(checkout, "Dockerfile")); } catch { /* handled below */ }
   if (!dockerfile?.isFile()) throw new RegistryError("Repository must contain a regular Dockerfile at its root", 422);
@@ -124,11 +130,12 @@ async function buildImage(docker: Docker, checkout: string, image: string, attem
         output = (output + (event.stream ?? event.error ?? "")).slice(-12000);
       });
     });
-    await docker.getImage(image).inspect();
+    const info = await docker.getImage(image).inspect();
+    if (info.Config.Labels?.["minicloud.deployment"] !== attempt) throw Error("Build image ownership changed");
+    return { buildOutput: output, imageId: info.Id };
   } catch (error) {
     throw new RegistryError(`Docker build failed: ${message(error)}\n${output}`, 422);
   }
-  return output;
 }
 
 export class SourceDeployer {
@@ -144,59 +151,94 @@ export class SourceDeployer {
     const image = `minicloud-source:${attempt}`;
     const application: NewApplication = { name: input.name, image, containerName: sourceContainerName(input.name),
       containerPort: input.containerPort, hostPort: input.hostPort };
-    let directory: string | undefined;
-    let container: Container | undefined;
-    let committed = false;
-    let buildAttempted = false;
-    try {
-      const result = await this.registry.withRegistration(application, async client => {
-        const existing = await this.docker.listContainers({ all: true });
-        if (existing.some(item => item.Names.includes(`/${application.containerName}`))) {
-          throw new RegistryError(`Docker container '${application.containerName}' already exists`, 409);
-        }
-        if (existing.some(item => item.Ports.some(port => port.PublicPort === input.hostPort))) {
-          throw new RegistryError(`Host port ${input.hostPort} is already used by Docker`, 409);
-        }
-        await checkHostPort(input.hostPort);
-        directory = await mkdtemp(join(tmpdir(), "minicloud-build-"));
-        const checkout = await this.clone(input, directory);
-        const project = await prepareProject(checkout, input.containerPort);
-        buildAttempted = true;
-        const buildOutput = await buildImage(this.docker, checkout, image, attempt);
-        // Recheck after a potentially lengthy build. Docker start is the final binding authority.
-        await checkHostPort(input.hostPort);
-        const control = new DockerControl({ ...application, imageName: image }, this.docker);
-        const deployed = await control.deployNew(created => { container = created; });
-        await new Promise(resolve => setTimeout(resolve, 500));
-        const status = await control.status();
-        if (!status.running) throw new RegistryError(`Container exited after startup.\n${await control.logs(30)}`, 422);
-        const saved = await this.registry.insert(application, client, {
-          repositoryUrl: input.repositoryUrl, branch: input.branch, status: status.state
+    const healthPath = body.healthPath ?? "/";
+    if (!validPath(healthPath)) throw new RegistryError("Invalid health path",400);
+    const id = randomUUID();
+    // Hold the existing registration lock while a separate session records durable progress.
+    return this.registry.withRegistration(application, async () => locked(id, async db => {
+      const existing = await this.docker.listContainers({all:true});
+      if (existing.some(item => item.Names.includes("/"+application.containerName) ||
+          item.Ports.some(port => port.PublicPort === input.hostPort)))
+        throw new RegistryError("Docker container or host port already in use",409);
+      await bind(id,input.hostPort);
+      try {
+        const { app, d } = await transaction(db, async () => {
+          const app = await this.registry.insert(application,db,{...input,id,healthPath,status:"building"});
+          return { app, d:await begin(db,app,attempt) };
         });
-        return { application: saved, message: deployed.message, status, buildOutput, ...project };
-      });
-      committed = true;
-      return result;
-    } catch (error) {
-      const cleanupErrors: string[] = [];
-      if (container) {
-        try { await container.remove({ force: true }); } catch (cleanup) { cleanupErrors.push(`container ${container.id}: ${message(cleanup)}`); }
+        return await this.build(db,app,d);
+      } catch (error) {
+        // Keep an interrupted reservation for reconciliation if Docker/SQL is unavailable.
+        close(id);
+        await db.query(`DELETE FROM applications WHERE id=$1 AND active_version IS NULL
+          AND NOT EXISTS (SELECT 1 FROM deployments WHERE application_id=$1 AND cleanup_pending)`,[id]);
+        throw error;
       }
-      if (buildAttempted) try { await this.docker.getImage(image).remove(); } catch (cleanup) {
-        if (!(typeof cleanup === "object" && cleanup !== null && "statusCode" in cleanup && cleanup.statusCode === 404)) cleanupErrors.push(`image ${image}: ${message(cleanup)}`);
-      }
-      if (cleanupErrors.length) throw new RegistryError(`${message(error)}\nCleanup needs attention: ${cleanupErrors.join("; ")}`, 500);
-      if (!(error instanceof RegistryError) && /already allocated|address already in use|failed to bind host port|Conflict.*container name/i.test(message(error))) {
-        throw new RegistryError(message(error), 409);
-      }
-      throw error;
-    } finally {
-      if (directory) {
-        try { await rm(directory, { recursive: true, force: true }); } catch (error) {
-          // A saved running app must not be reported as failed because temporary-file cleanup failed.
-          console.error(`Temporary checkout cleanup failed (${directory}, committed=${committed}): ${message(error)}`);
+    }));
+  }
+
+  private readonly busy = new Set<string>();
+
+  async replace(id: string, target?: number) {
+    if (this.busy.has(id)) throw new RegistryError("Deployment already in progress",409);
+    this.busy.add(id);
+    try {
+      return await locked(id, async db => {
+        const app = await this.registry.require(id,db);
+        if (!app.proxied || !app.activeVersion || !app.repositoryUrl)
+          throw new RegistryError("Migrate this direct-port app to a new proxy registration first",409);
+        if (app.desiredState !== "running") throw new RegistryError("Start the application first",409);
+        await bind(id,app.hostPort);
+        if (target !== undefined) {
+          await rollback(db,app,target);
+          return { application:await this.registry.require(id,db), message:"Rolled back to v"+target };
         }
+        const stabilizing = await db.query("SELECT 1 FROM deployments WHERE application_id=$1 AND stabilize_until IS NOT NULL",[id]);
+        if (stabilizing.rowCount) throw new RegistryError("The active version is still stabilizing. Wait for the health checks to finish.",409);
+        return this.build(db,app,await begin(db,app));
+      });
+    } finally { this.busy.delete(id); }
+  }
+
+  private async build(db: PoolClient, app: Application, d: Deployment) {
+    let directory: string | undefined;
+    try {
+      const input = sourceInput({...app});
+      const path = checkoutDirectory(d.id);
+      await mkdir(path,{mode:0o700});
+      directory = path;
+      const checkout = await this.clone(input,directory);
+      const sha = await commitSha(checkout);
+      await db.query("UPDATE deployments SET commit_sha=$2,status='building',logs=$3 WHERE id=$1",
+        [d.id,sha,"Checked out "+sha]);
+      const project = await prepareProject(checkout,input.containerPort);
+      const { buildOutput,imageId } = await buildImage(this.docker,checkout,tag(d),d.id);
+      d.image_id = imageId;
+      await db.query("UPDATE deployments SET status='starting',image_id=$2,logs=logs || $3 WHERE id=$1",
+        [d.id,imageId,"\n"+project.projectType+"\n"+buildOutput.replaceAll("\0","")]);
+      await rm(directory,{recursive:true,force:true});
+      directory = undefined;
+      const status = await launch(db,app,d);
+      await activate(db,app,d);
+      return { application:await this.registry.require(app.id,db),status,buildOutput,...project,
+        message:"Activated v"+d.version };
+    } catch (error) {
+      let detail = message(error);
+      if (d.container_id) {
+        const control = new DockerControl({ ...app, managedId:d.container_id },this.docker);
+        detail += "\n" + await control.logs(30).catch(() => "");
       }
+      // Never clean up an active deployment, including an ambiguous COMMIT.
+      if (await fail(db,d.id,detail,true)) {
+        try {
+          await removeOwned(d,true);
+          await db.query("UPDATE deployments SET cleanup_pending=false WHERE id=$1",[d.id]);
+        } catch (cleanup) { console.error("Deployment cleanup deferred",d.id,cleanup); }
+      }
+      if (error instanceof RegistryError) throw error;
+      throw new RegistryError(detail,/already allocated|address already in use|Conflict.*container name/i.test(detail) ? 409 : 500);
+    } finally {
+      if (directory) await rm(directory,{recursive:true,force:true}).catch(error=>console.warn("Checkout cleanup failed",error));
     }
   }
 }

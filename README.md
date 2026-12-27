@@ -6,6 +6,7 @@ A self-hosted cloud deployment platform that can deploy and manage Docker applic
 
 - Deploy existing Docker images and manage multiple applications.
 - Start (Deploy), stop, restart, and delete containers; inspect status and logs; open applications in the browser.
+- Version deployments and redeploy stateless GitHub apps behind a localhost reverse proxy. Inspect build history and restore retained versions from the dashboard.
 - Persist application registrations and deployment metadata in PostgreSQL.
 - Deploy from public GitHub repositories using an existing root Dockerfile.
 - Automatically detect supported Vite and basic Node.js projects without a Dockerfile, generating temporary build configuration.
@@ -19,6 +20,8 @@ Browser dashboard
     -> TypeScript control plane
         -> PostgreSQL for deployment metadata
         -> Docker for building/running containers
+Browser on a new GitHub app's stable localhost port
+    -> MiniCloud HTTP proxy -> active container's dynamic loopback port
 ```
 
 The dashboard is plain HTML, CSS, and JavaScript served by a Node HTTP server; there is no separate frontend build. PostgreSQL remembers registrations across restarts. Docker is the source of truth for runtime state: startup inspects registered containers and reconciles stored status. Startup does not automatically start stopped containers. Failed Docker inspections are recorded as `unknown`.
@@ -38,6 +41,9 @@ TypeScript, Node.js, PostgreSQL (`pg` with parameterized SQL), Docker (Dockerode
 | `control-plane/migrations/` | Versioned SQL schema |
 | `control-plane/src/docker/control.ts` | Docker container lifecycle and logs |
 | `control-plane/src/deployments/source.ts` | Public GitHub cloning, builds, registration, and cleanup |
+| `control-plane/src/deployments/rollout.ts` | Readiness, activation, rollback and ownership checks |
+| `control-plane/src/deployments/proxy.ts` | HTTP and WebSocket routing |
+| `control-plane/src/deployments/reconcile.ts` | Stabilization, restart repair and cleanup |
 | `control-plane/src/deployments/projects.ts` | Project detection and temporary Dockerfile generation |
 | `control-plane/tests/` | Detection tests and live integration tests |
 | `compose.yaml` | PostgreSQL container and persistent volume |
@@ -107,7 +113,7 @@ docker build -t minicloud-sample ./sample-app
 npm --prefix control-plane start
 ```
 
-The start command compiles TypeScript and keeps the server running. Open <http://localhost:8080>. For development, use `npm --prefix control-plane run dev` instead. Stop the control plane with Ctrl+C; application containers remain independent of that process.
+The start command compiles TypeScript and keeps the server running. Open <http://localhost:8080>. For development, use `npm --prefix control-plane run dev` instead. Stop the control plane with Ctrl+C; application containers remain independent of that process. Proxied URLs require a running control plane.
 
 Deploy the seeded sample through the dashboard's **Deploy** button, or:
 
@@ -157,8 +163,9 @@ Validate public URL, branch, name, and ports
     -> Shallow-clone into a unique system temporary directory
     -> Use the existing Dockerfile OR detect a supported npm project
     -> Build minicloud-source:<unique UUID> through Docker
-    -> Create and start a uniquely named container with the selected port mapping
-    -> Save the successful application and deployment metadata in PostgreSQL
+    -> Start the candidate on a Docker-assigned loopback port
+    -> Require three successful HTTP probes and commit activation in PostgreSQL
+    -> Send incoming traffic from the selected host port to the active container
     -> Remove the temporary checkout and refresh dashboard cards
 ```
 
@@ -177,7 +184,7 @@ Unsupported or ambiguous projects fail clearly:
 
 Clone/build/start/save failures return useful errors and attempt to remove the new container and image tag; temporary checkouts are removed afterward. Failed builds do not create normal application registrations. Docker may retain base images and build cache.
 
-Successful source deployments store repository URL, branch, deployment timestamp, build status, and the generated image tag. The detected project type appears in the response/Output panel. Existing container actions continue working. **Deploy** starts the saved image; it does not fetch new source. To rebuild source, delete the registration and submit again. Delete removes the container and database record, but retains successful images.
+Successful source deployments store repository URL, branch, deployment timestamp, build status, and the generated image tag. The detected project type appears in the response/Output panel. Existing container actions continue working. **Deploy** starts the saved image; it does not fetch new source. Use **Redeploy** to fetch the branch again on a proxied app. Delete removes the container and database record, but retains successful images.
 
 ## Tests and checks
 
@@ -268,6 +275,82 @@ npm --prefix control-plane run test:monitor:live
 
 Both live tests require the Docker images listed in the V0.6 section. They use disposable PostgreSQL and application containers. To include browser checks, make `playwright-core` available to Node and set `METRICS_BROWSER` to the path of a Chromium-based browser executable. The metrics suite checks live charts, filters and reconnection when this option is enabled.
 
+## V0.8 deployment versioning and rollback
+
+Keep the current root `.env`. Run these commands from the project root. Windows PowerShell users can use `npm.cmd` for each npm command.
+
+```sh
+npm --prefix control-plane ci
+docker compose up -d --wait postgres
+npm --prefix control-plane run migrate
+npm --prefix control-plane start
+```
+
+Migration 005 adds `deployments`, a routing flag and the active version number. Pre-existing registrations keep their direct Docker port. There is no synthetic commit history for old containers. A direct **Deploy** records the inspected image and container IDs. On a proxied app **Deploy** starts the selected version, **Redeploy** builds a new version and rollback reactivates an existing one. Stop and restart are lifecycle actions. Failed initial registrations return their errors and leave no application behind. Subsequent attempts retain their numbers and failure logs. A clone failure has no commit or image ID, and a failed build has no runnable image.
+
+### Migration and operation
+
+- For an existing direct GitHub application choose **Set up proxy copy**. Check the prefilled form, choose a different name and unused host port, then deploy. Check the copy with **Open Application** before directing clients to its URL. The old app continues to own its direct port until you explicitly stop it. Keep the original registration until satisfied. New proxy deployments keep the copy's URL.
+- Use one control plane per database. Docker and the control plane must share localhost networking. Each new GitHub app gets a listener on 127.0.0.1 using `http-proxy-3`. Each request or WebSocket upgrade selects the current backend. The HTTP upstream idle timeout is 30 seconds. WebSocket clients may need to reconnect when draining ends.
+- Use a safe HTTP GET path returning 2xx without redirects. Deployment probes always run, even if regular HTTP monitoring is disabled. Checks run about one second apart with a three-second request limit. A failed readiness probe resets the count. Only the active version participates in routine health recovery and metrics collection. The per-app lock excludes competing lifecycle changes during builds.
+- The previous container stays available through stabilization. Three consecutive failures trigger a check of the previous deployment. MiniCloud switches back only after that check succeeds. If verification fails the current route stays selected, the error is logged and normal recovery resumes. A manual rollback can recreate a retired container using its immutable image ID. The UI requires confirmation. Rollbacks record the reason and activation time in history. A rollback does not initiate another automatic rollback cycle.
+- The database transaction selects the active version before the in-memory route changes. On startup MiniCloud rechecks Docker identities and bindings, fails interrupted candidates, restores routes and resumes pending cleanup. An occupied proxy port is retried. Failed Docker inspection is not evidence of a crash. The proxy is unavailable during control-plane downtime. Check the server console for reconciliation errors.
+- Only use stateless HTTP services that tolerate two instances running together. Use backward-compatible schema changes. **Rollback does not restore application data or undo migrations.** Build logs can contain application output. Keep the unauthenticated dashboard local.
+
+Optional root `.env` settings take effect after restarting MiniCloud.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| DEPLOY_GRACE_SECONDS | 2 | Delay before readiness checks, including on a recreated rollback target |
+| DEPLOY_TIMEOUT_SECONDS | 90 | Candidate startup and readiness budget. Git clone and Docker build have separate 120 s and 600 s limits |
+| DEPLOY_STABILIZATION_SECONDS | 60 | Watch the new version closely before releasing Blue |
+| DEPLOY_DRAIN_SECONDS | 30 | Time after the switch allowed for in-flight connections. Stabilization may keep Blue longer |
+| DEPLOY_RETAIN | 5 | Successful images per app ordered by latest activation, including the active version. Minimum 2 |
+
+Retired containers are removed after stabilization and draining. Expired deployment records stay visible. Cleanup targets MiniCloud-owned tagged images and containers. Docker may retain layers, other tags, or build cache. Deleting an app removes its history and managed containers and preserves the retained successful images.
+
+| API | Action |
+| --- | --- |
+| `GET /api/apps/{id}/deployments` | History, newest version first, with bounded logs and duration in milliseconds |
+| `POST /api/apps/{id}/redeploy` | Fetch and deploy the configured GitHub branch |
+| `POST /api/apps/{id}/rollback` | Send JSON `{"version":1}` to restore a retained version |
+
+### Manual verification with a disposable public repository
+
+1. Use an independent test repository containing a basic npm project with a start script of `node server.js`. Use `{"name":"demo","version":"1.0.0","scripts":{"start":"node server.js"}}` as `package.json`. Save the following code as `server.js` and publish both files on the test branch. Use a fresh application name and an unused port such as 18085.
+
+```js
+const version = 1;
+const started = Date.now();
+require("node:http").createServer((req, res) => {
+  if (req.url === "/ready" && (version === 3 || (version === 4 && Date.now() - started > 12000))) {
+    res.statusCode = 503;
+  }
+  res.end("Version " + version);
+}).listen(Number(process.env.PORT || 3000), "0.0.0.0");
+```
+
+2. Open <http://localhost:8080>. Choose **Deploy from GitHub**, the published branch, container port 3000, host port 18085 and readiness path `/ready`. Check Version 1 at <http://localhost:18085> and compare the SHA in **Deployment History** with GitHub.
+3. Publish a change to `version = 2` on the same test branch. Click **Redeploy**. Refresh the original URL during the build and after activation. Wait for **Stabilizing** to clear.
+4. Publish Version 3 and redeploy. Wait for the readiness timeout, inspect the failure and logs, and verify that Version 2 is still served.
+5. Choose **Roll back to v1** and confirm. Verify Version 1. Publish Version 4, redeploy, then watch it pass readiness before failing during stabilization. Check the automatic return to Version 1 and the recorded reason. Use the default timing settings for this example.
+6. Restart MiniCloud and check the same URL, version history and **Monitoring**. Enable auto-recovery on the disposable app, save, and run `docker kill <active-test-container-name>` using only its current name from the card. Wait for three monitoring failures and check the restart count and URL. Stop and delete the disposable app when done.
+
+### Automated checks
+
+```sh
+npm --prefix control-plane run test:deployments
+docker pull postgres:17-alpine
+docker pull node:22-bookworm-slim
+docker pull busybox:latest
+npm --prefix control-plane run test:deployments:live
+npm --prefix control-plane run test:github:isolated
+```
+
+The live suite uses temporary Git commits, isolated PostgreSQL, Docker and real loopback traffic. A test-only preload supplies the checkout. It exercises a two-image retention limit and shortened deployment timers, an interrupted candidate and a rejected database activation. Set `METRICS_BROWSER` with `playwright-core` available for browser checks. The separate public GitHub suite uses 8083 and app ports 18310–18311 by default. Run the suites sequentially.
+
+Traffic sampling targets a 50 ms interval during each rollout and checks HTTP success and expected response bodies. The report includes request totals, mean and p95 latency, elapsed wall time and time from each first failed sample to the next success. Zero observed interruption cannot exclude shorter gaps between samples. The deliberate process restart and crash recovery are checked separately.
+
 ## Current limitations
 
 - Local, unauthenticated dashboard; no production access-control system.
@@ -275,9 +358,9 @@ Both live tests require the Docker images listed in the V0.6 section. They use d
 - Root build context only. Automatic builds support npm, static Vite with default `dist/` output, and basic JavaScript Node backends. Monorepos, SSR, custom output directories, TypeScript backend compilation, and other frameworks need a Dockerfile.
 - No application environment-variable management, build secrets, build arguments, Compose application deployment, or automatic redeployment. Applications such as FocusFlow still require their own service configuration for features that depend on Firebase/Spotify.
 - Docker Engine's default API builder is used; BuildKit-only features are unsupported by this build path.
-- Builds are synchronous; one registration/build runs at a time. Competing registration requests return 409. GitHub rate limits apply; public verification, clone, and build have timeouts.
+- Build requests are synchronous. One new registration runs at a time and redeployments are serialized per application. Competing registration requests return 409. GitHub rate limits apply; public verification, clone, and build have timeouts.
 - Docker and PostgreSQL cannot share a transaction. Cleanup compensates for ordinary failures; abrupt process/machine crashes or ambiguous commits can require manual resource cleanup. Successful image tags and Docker build cache are retained.
 
 ## Future roadmap — NOT YET IMPLEMENTED
 
-Possible future milestones include application environment-variable configuration, source redeployment, authentication/private repository access, background workers and scheduling, and scaling/load balancing. Redis, autoscaling, and Kubernetes are not implemented. These are ideas, not current capabilities or delivery commitments.
+Possible future milestones include application environment-variable configuration, authentication/private repository access, background workers and scheduling, and scaling/load balancing. Redis, autoscaling, and Kubernetes are not implemented. These are ideas, not current capabilities or delivery commitments.

@@ -91,6 +91,15 @@
     .meta { margin-bottom: 20px; color: var(--muted); font-size: 13px; line-height: 1.9; overflow-wrap: anywhere; }
     code { padding: 2px 5px; border-radius: 4px; background: #f1f5f9; color: #334155; font-size: 12px; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: auto 0 0; padding-top: 16px; border-top: 1px solid #edf0f5; }
+    .history { margin-bottom:16px; font-size:13px; overflow-wrap:anywhere; }
+    summary { color:var(--primary); cursor:pointer; font-weight:600; }
+    .version { border-top:1px solid var(--border); padding:12px 0; margin-top:8px; }
+    .version pre { min-height:0; max-height:250px; padding:10px; margin-top:6px; font-size:12px; }
+    .version small { display:block; margin:6px 0; color:var(--muted); font-size:12px; }
+    .version button { margin-top:8px; min-height:32px; padding:5px 10px; }
+    .version .failure { color:#b91c1c; white-space:pre-wrap; max-height:120px; overflow:auto; }
+    .progress { font-size:13px; color:var(--primary); }
+    progress { width:100%; accent-color:var(--primary); }
     .monitor label { display: flex; align-items: center; margin-bottom: 8px; }
     .monitor input[type=checkbox] { width: 16px; min-height: 16px; accent-color: var(--primary); }
     .monitor { margin-bottom: 16px; }
@@ -191,6 +200,7 @@
     <label>Branch <input name="branch" value="main" required></label>
     <label>Container port <input name="containerPort" type="number" min="1" max="65535" required value="3000"></label>
     <label>Host port <input name="hostPort" type="number" min="1" max="65535" required value="3005"></label>
+    <label>HTTP readiness path <input name="healthPath" maxlength="512" required value="/"></label>
     <button type="submit">Deploy from GitHub</button>
   </form>
 
@@ -259,15 +269,54 @@
         Recent recovery events: ${events || "None"}`;
     }
 
+    function versionLabel(app) {
+      return (app.proxied ? "Proxy" : "Direct port") + (app.activeVersion ? " · Active v" + app.activeVersion : "");
+    }
+
+    function deploymentRows(rows, proxied) {
+      return rows.map(d => {
+        const time = value => new Date(value).toLocaleString();
+        const canRestore = proxied && ["retired", "rolled_back"].includes(d.status);
+        return `<div class="version">
+          <strong>v${d.version}</strong>
+          <span class="status" data-state="${escapeHtml(d.status)}">${escapeHtml(d.status.replace("_"," "))}</span>
+          ${d.stabilize_until ? " · Stabilizing" : ""}
+          <small>${time(d.created_at)} · ${d.duration_ms == null ? "In progress" : (Number(d.duration_ms)/1000).toFixed(2)+" s"}</small>
+          ${d.commit_sha ? `<code>${escapeHtml(d.commit_sha)}</code>` : ""}
+          ${d.activated_at ? `<small>Activated ${time(d.activated_at)}</small>` : ""}
+          ${d.failure_reason ? `<p class="failure">${escapeHtml(d.failure_reason)}</p>` : ""}
+          <details data-log="${d.version}"><summary>Deployment logs</summary><pre>${escapeHtml(d.logs || "Waiting for output")}</pre></details>
+          ${canRestore ? `<button data-action="rollback" data-version="${d.version}">Roll back to v${d.version}</button>` : ""}
+        </div>`;
+      }).join("") || "<p>No deployments recorded yet.</p>";
+    }
+
+    async function updateHistory(card) {
+      const target = card.querySelector("[data-versions]");
+      const rows = await request("/api/apps/" + encodeURIComponent(card.dataset.id) + "/deployments");
+      const content = deploymentRows(rows,card.dataset.proxied === "true");
+      if (target.snapshot === content) return;
+      const open = [...target.querySelectorAll("details[open]")].map(el=>el.dataset.log);
+      target.innerHTML = content;
+      target.snapshot = content;
+      for (const item of target.querySelectorAll("details")) item.open = open.includes(item.dataset.log);
+    }
+
+    apps.addEventListener("toggle", event => {
+      if (event.target.matches(".history[open]")) updateHistory(event.target.closest("article"))
+        .catch(error=>{output.textContent=error.message});
+    },true);
+
     async function loadApps() {
       const applications = await request("/api/apps");
       apps.innerHTML = applications.map(app => `
-        <article data-id="${escapeHtml(app.id)}">
+        <article data-id="${escapeHtml(app.id)}" data-proxied="${Boolean(app.proxied)}">
           <h3>${escapeHtml(app.name)}</h3>
           <div class="meta">
-            Image: <code>${escapeHtml(app.image)}</code><br>
+            <span data-version-label>${versionLabel(app)}</span><br>
+            Image: <code data-image>${escapeHtml(app.image)}</code><br>
             ${app.repositoryUrl ? `Repository: <code>${escapeHtml(app.repositoryUrl)}</code><br>Branch: ${escapeHtml(app.branch)}<br>` : ""}
-            Container: <code>${escapeHtml(app.containerName)}</code><br>
+            Container: <code data-container>${escapeHtml(app.containerName)}</code><br>
             Port: ${app.hostPort} &rarr; ${app.containerPort}<br>
             <div data-health>${monitoring(app)}</div>
           </div>
@@ -277,7 +326,11 @@
             <label>Health path <input name="healthPath" maxlength="512" value="${escapeHtml(app.healthPath)}"></label>
             <button data-save>Save monitoring</button>
           </div>
+          <details class="history"><summary>Deployment History</summary><div data-versions>Loading…</div></details>
+          <div class="progress" role="status"></div>
           <p class="actions">
+            ${app.repositoryUrl ? (app.proxied ? '<button data-action="redeploy">Redeploy</button>' :
+              '<button data-migrate>Set up proxy copy</button>') : ""}
             <button data-action="deploy">Deploy</button>
             <button data-action="stop">Stop</button>
             <button data-action="restart">Restart</button>
@@ -296,6 +349,42 @@
       const id = encodeURIComponent(card.dataset.id);
       output.textContent = "Working...";
       try {
+        if (button.hasAttribute("data-migrate")) {
+          const app = await request("/api/apps/"+id);
+          const form = document.querySelector("#github-app");
+          for (const field of ["repositoryUrl","branch","containerPort","healthPath"]) form.elements[field].value = app[field];
+          form.elements.name.value = (app.name.slice(0,45) + " Proxy");
+          form.elements.hostPort.value = "";
+          form.elements.hostPort.focus();
+          output.textContent = "Choose an unused port for the proxy copy. Verify it before retiring the direct application.";
+          return;
+        }
+        if (["redeploy","rollback"].includes(button.dataset.action)) {
+          const rollback = button.dataset.action === "rollback";
+          const version = Number(button.dataset.version);
+          if (rollback && !confirm("Route traffic back to v"+version+"? Database changes will stay in place.")) return;
+          const details = card.querySelector(".history");
+          details.open = true;
+          const progress = card.querySelector(".progress");
+          progress.innerHTML = (rollback ? "Verifying rollback target…" : "Deploying latest commit…") + "<progress></progress>";
+          const timer = setInterval(()=>updateHistory(card).catch(()=>{}),1000);
+          button.disabled = true;
+          try {
+            const result = await request("/api/apps/"+id+"/"+button.dataset.action,{
+              method:"POST",headers:{"content-type":"application/json"},
+              body:rollback ? JSON.stringify({version}) : undefined
+            });
+            output.textContent = result.message;
+          } finally {
+            clearInterval(timer);
+            progress.textContent = "";
+            button.disabled = false;
+            await updateHistory(card);
+            const app = await request("/api/apps/"+id);
+            refreshCard(card,app);
+          }
+          return;
+        }
         if (button.hasAttribute("data-save")) {
           const field = name => card.querySelector(`[name="${name}"]`);
           await request(`/api/apps/${id}/monitoring`, {
@@ -366,13 +455,23 @@
       } finally { button.disabled = false; }
     });
 
+    function refreshCard(card,app) {
+      card.querySelector("[data-version-label]").textContent = versionLabel(app);
+      card.querySelector("[data-image]").textContent = app.image;
+      card.querySelector("[data-container]").textContent = app.containerName;
+      card.querySelector("[data-health]").innerHTML = monitoring(app);
+    }
+
     async function refreshHealth() {
       try {
         if (document.querySelector("#applications")?.hidden) return;
         const byId = new Map((await request("/api/apps")).map(app => [app.id, app]));
         for (const card of apps.querySelectorAll("article")) {
           const app = byId.get(card.dataset.id);
-          if (app) card.querySelector("[data-health]").innerHTML = monitoring(app);
+          if (app) {
+            refreshCard(card,app);
+            if (card.querySelector(".history").open) await updateHistory(card);
+          }
         }
       } catch (error) { console.warn("Monitoring refresh failed", error); }
       finally { setTimeout(refreshHealth, 5000); }

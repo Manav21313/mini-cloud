@@ -11,6 +11,11 @@ import { Application, ApplicationRegistry, NewApplication, RegistryError } from 
 import { SourceDeployer } from "./deployments/source.js";
 import { DockerControl } from "./docker/control.js";
 
+import { Reconciler } from "./deployments/reconcile.js";
+import { closeAll } from "./deployments/proxy.js";
+import { history } from "./deployments/history.js";
+
+const reconciler = new Reconciler();
 const monitor = new Monitor();
 const collector = new Collector();
 const subscribers = new Set<ServerResponse>();
@@ -31,6 +36,7 @@ function json(response: ServerResponse, status: number, body: unknown): void {
 
 function controlFor(application: Application): DockerControl {
   return new DockerControl({
+    managedId: application.managedId,
     containerName: application.containerName,
     imageName: application.image,
     containerPort: application.containerPort,
@@ -135,6 +141,16 @@ const server = createServer(async (request, response) => {
       const application = await registry.require(decodeURIComponent(appRoute[1]));
       const action = appRoute[2];
       if (request.method === "GET" && !action) return json(response, 200, application);
+      if (request.method === "GET" && action === "deployments")
+        return json(response,200,await history(application.id));
+      if (request.method === "POST" && action === "redeploy")
+        return json(response,200,await sourceDeployer.replace(application.id));
+      if (request.method === "POST" && action === "rollback") {
+        const { version } = await readJson(request);
+        if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1)
+          throw new RegistryError("Specify a positive integer version",400);
+        return json(response,200,await sourceDeployer.replace(application.id,version));
+      }
       if (request.method === "DELETE" && !action) {
         return json(response, 200, await manual(application, controlFor(application), "remove"));
       }
@@ -168,6 +184,7 @@ const server = createServer(async (request, response) => {
 
 async function start(): Promise<void> {
   await migrate();
+  await reconciler.start();
   const applications = await registry.list();
   for (const application of applications) {
     try {
@@ -191,9 +208,9 @@ function shutdown(): void {
   if (closing) return;
   closing = true;
   for (const stream of subscribers) stream.end();
-  const stopped = Promise.all([monitor.stop(), collector.stop()]);
+  const stopped = Promise.all([monitor.stop(), collector.stop(), reconciler.stop()]);
   server.close(() => {
-    stopped.then(() => pool.end()).catch((error: unknown) => {
+    stopped.then(() => { closeAll(); return pool.end(); }).catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = 1;
     });
@@ -208,6 +225,8 @@ server.on("error", (error) => {
 });
 start().catch(async (error: unknown) => {
   console.error(`Control-plane startup failed: ${error instanceof Error ? error.message : String(error)}`);
+  await reconciler.stop();
+  closeAll();
   await pool.end();
   process.exitCode = 1;
 });

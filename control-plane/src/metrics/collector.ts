@@ -12,22 +12,24 @@ export class Collector {
   private cleanup?: Promise<void>;
   private nextCleanup = 0;
 
-  latest(id: string) {
+  latest(id: string, managedId?: string) {
     const item = this.current.get(id);
-    if (!item || Date.now() - item.snapshot.time > 12000) return null;
+    if (!item || (managedId && item.snapshot.id !== managedId) || Date.now() - item.snapshot.time > 12000) return null;
     return { ...item.data, cpuWarning: item.cpu >= thresholds.samples,
       memoryWarning: item.memory >= thresholds.samples };
   }
 
   private async collect() {
-    const { rows } = await pool.query<{id:string; container_name:string}>(
-      "SELECT id, container_name FROM applications");
+    const { rows } = await pool.query<{id:string; container_name:string; managed_id:string|null}>(`
+      SELECT a.id, a.container_name, d.container_id AS managed_id
+      FROM applications a LEFT JOIN deployments d ON a.proxied AND d.application_id=a.id AND d.version=a.active_version
+      WHERE NOT a.proxied OR d.container_id IS NOT NULL`);
     const next = new Map<string, Current>();
     const worker = async () => {
       while (this.timer && rows.length) {
-        const { id, container_name } = rows.pop()!;
+        const { id, container_name, managed_id } = rows.pop()!;
         try {
-          const info = await this.docker.getContainer(container_name).inspect();
+          const info = await this.docker.getContainer(managed_id ?? container_name).inspect();
           if (info.State.Status !== "running" || info.Name !== "/" + container_name) continue;
           const container = this.docker.getContainer(info.Id);
           const stats = await container.stats({ stream: false, "one-shot": true });

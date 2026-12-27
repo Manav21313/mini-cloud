@@ -11,6 +11,8 @@ export interface ContainerStatus {
   state: string;
   running: boolean;
   containerId?: string;
+  imageId?: string;
+  backendPort?: number;
   published?: boolean;
   image: string;
   startedAt: string | null;
@@ -23,6 +25,8 @@ export interface DockerControlOptions {
   imageName: string;
   containerPort: number;
   hostPort: number;
+  managedId?: string;
+  labels?: Record<string,string>;
 }
 
 export class DockerControl {
@@ -35,6 +39,8 @@ export class DockerControl {
     docker = new Docker()
   ) {
     this.options = {
+      managedId: options.managedId,
+      labels: options.labels,
       containerName: options.containerName ?? process.env.MINICLOUD_CONTAINER ?? "minicloud-sample",
       imageName: options.imageName ?? process.env.MINICLOUD_IMAGE ?? "minicloud-sample",
       containerPort: options.containerPort ?? 3000,
@@ -59,9 +65,9 @@ export class DockerControl {
   }
 
   // Source deployments must never reuse an existing container with the same name.
-  async deployNew(onCreated: (container: Container) => void): Promise<ActionResult> {
+  async deployNew(onCreated: (container: Container) => Promise<void>): Promise<ActionResult> {
     const container = await this.createContainer();
-    onCreated(container);
+    await onCreated(container);
     await container.start();
     return {
       message: `${this.options.containerName} started at http://localhost:${this.options.hostPort}`,
@@ -148,7 +154,7 @@ export class DockerControl {
   }
 
   private async findContainer(): Promise<Container | undefined> {
-    const container = this.docker.getContainer(this.options.containerName);
+    const container = this.docker.getContainer(this.options.managedId ?? this.options.containerName);
     try {
       await container.inspect();
       return container;
@@ -159,13 +165,15 @@ export class DockerControl {
   }
 
   private createContainer(): Promise<Container> {
+    if (this.options.managedId) throw Error("Managed container missing. Redeploy or roll back the application.");
     return this.docker.createContainer({
+      Labels: this.options.labels,
       name: this.options.containerName,
       Image: this.options.imageName,
       ExposedPorts: { [`${this.options.containerPort}/tcp`]: {} },
       HostConfig: {
         PortBindings: {
-          [`${this.options.containerPort}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: String(this.options.hostPort) }]
+          [`${this.options.containerPort}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: this.options.labels ? "" : String(this.options.hostPort) }]
         }
       }
     });
@@ -177,8 +185,11 @@ export class DockerControl {
       state: details.State.Status,
       running: details.State.Running,
       containerId: details.Id,
+      imageId: details.Image,
+      backendPort: Number(details.NetworkSettings?.Ports?.[`${this.options.containerPort}/tcp`]?.find(
+        binding => binding.HostIp === "127.0.0.1")?.HostPort) || undefined,
       published: details.NetworkSettings?.Ports?.[`${this.options.containerPort}/tcp`]?.some(
-        binding => ["127.0.0.1", "0.0.0.0"].includes(binding.HostIp) && binding.HostPort === String(this.options.hostPort)
+        binding => this.options.managedId || this.options.labels ? binding.HostIp === "127.0.0.1" : ["127.0.0.1", "0.0.0.0"].includes(binding.HostIp) && binding.HostPort === String(this.options.hostPort)
       ) ?? false,
       image: details.Config.Image,
       startedAt: details.State.StartedAt || null,

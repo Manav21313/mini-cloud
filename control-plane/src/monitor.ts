@@ -1,5 +1,6 @@
 import Docker from "dockerode";
-import { get } from "node:http";
+import { probe } from "./applications/probe.js";
+import { route } from "./deployments/proxy.js";
 import { pool } from "./database/connection.js";
 import { Application, ApplicationRegistry } from "./applications/registry.js";
 import { locked, validPath } from "./applications/lifecycle.js";
@@ -8,19 +9,7 @@ import { ContainerStatus, DockerControl } from "./docker/control.js";
 const registry = new ApplicationRegistry();
 const docker = new Docker({ timeout: 20000 });
 
-export function probe(port: number, path: string): Promise<boolean> {
-  if (!validPath(path) || !Number.isInteger(port) || port < 1 || port > 65535) return Promise.resolve(false);
-  return new Promise(resolve => {
-    // No redirects, connection reuse, proxy lookup or response body buffering.
-    const request = get({ hostname: "127.0.0.1", port, path, agent: false, signal: AbortSignal.timeout(3000) }, response => {
-      const code = response.statusCode ?? 0;
-      response.destroy();
-      resolve(code >= 200 && code < 300);
-    });
-    request.on("error", () => resolve(false));
-    request.on("upgrade", (_response, socket) => { socket.destroy(); resolve(false); });
-  });
-}
+export { probe } from "./applications/probe.js";
 
 export function eligible(streak: number, recent: number, elapsedMs: number) {
   return streak < 3 && recent < 3 && (streak === 0 || elapsedMs >= 60000 * 2 ** (streak - 1));
@@ -35,12 +24,13 @@ async function assess(app: Application, status: ContainerStatus) {
   if (status.startedAt && Date.now() - Date.parse(status.startedAt) < 30000) return "starting";
   if (!app.httpEnabled) return "runtime only";
   if (!status.published || !validPath(app.healthPath)) return "unavailable";
-  return await probe(app.hostPort, app.healthPath) ? "healthy" : "unhealthy";
+  return await probe(app.proxied ? status.backendPort! : app.hostPort, app.healthPath) ? "healthy" : "unhealthy";
 }
 
 export async function check(id: string, client = docker) {
   await locked(id, async db => {
     const app = await registry.require(id, db);
+    if (app.proxied && !app.managedId) return;
     const control = new DockerControl({ ...app, imageName: app.image }, client);
     let status: ContainerStatus;
     try { status = await control.status(); }
@@ -57,6 +47,7 @@ export async function check(id: string, client = docker) {
       last_checked_at=clock_timestamp(), consecutive_failures=$5,
       attempt_streak=CASE WHEN $6 THEN 0 ELSE attempt_streak END WHERE id=$1`,
       [id, status.state, health, status.running ? status.startedAt : null, failures, healthy]);
+    if (app.proxied && (await db.query("SELECT 1 FROM deployments WHERE application_id=$1 AND status='active' AND stabilize_until IS NOT NULL", [id])).rowCount) return;
     if (failures < 3 || !app.autoRecovery || app.desiredState !== "running") return;
 
     const { rows: [window] } = await db.query(`SELECT count(*)::int AS recent,
@@ -74,6 +65,7 @@ export async function check(id: string, client = docker) {
     try {
       await control.recover(status);
       outcome = "restarted";
+      if (app.proxied) route(app.id,(await control.status()).backendPort);
     } catch (error) {
       console.error("Recovery failed for", id, error instanceof Error ? error.message : error);
     }

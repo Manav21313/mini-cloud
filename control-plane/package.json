@@ -13,6 +13,9 @@
     "start": "npm run server",
     "premigrate": "npm run build",
     "migrate": "node dist/database/migrate.js",
+    "test:deployments": "npm run build && node --test tests/source-version.cjs tests/git-clone.cjs tests/proxy.cjs tests/rollout.cjs",
+    "test:deployments:live": "npm run build && node tests/versions.cjs && node tests/rollout-live.cjs",
+    "test:github:isolated": "npm run build && node tests/github-isolated.cjs",
     "test:persistence": "npm run build && node tests/persistence.cjs",
     "test:source": "npm run build && node tests/source-deployment.cjs",
     "test:projects": "npm run build && node --test tests/projects.cjs",
@@ -25,6 +28,7 @@
   "dependencies": {
     "chart.js": "^4.6.4",
     "dockerode": "^4.0.7",
+    "http-proxy-3": "^2.0.2",
     "pg": "^8.23.1"
   },
   "devDependencies": {

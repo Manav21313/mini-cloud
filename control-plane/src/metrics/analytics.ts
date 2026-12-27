@@ -46,9 +46,11 @@ export async function history(id: string | null, minutes: number) {
 }
 
 async function loadDashboard(collector: Collector, id: string | null, minutes: number) {
-  const { rows } = await pool.query("SELECT id,name,status,health_status FROM applications ORDER BY name");
-  const apps = rows.map(app => ({ ...app,
-    latest: app.status === "running" ? collector.latest(app.id) : null }));
+  const { rows } = await pool.query(`SELECT a.id,a.name,a.status,a.health_status,d.container_id AS managed_id
+    FROM applications a LEFT JOIN deployments d ON a.proxied AND d.application_id=a.id AND d.version=a.active_version
+    WHERE NOT a.proxied OR d.container_id IS NOT NULL ORDER BY a.name`);
+  const apps = rows.map(({managed_id,...app}) => ({ ...app,
+    latest: app.status === "running" ? collector.latest(app.id,managed_id) : null }));
   return { apps, thresholds, seconds: ranges.get(minutes), history: await history(id, minutes) };
 }
 
