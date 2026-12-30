@@ -2,6 +2,34 @@
 
 A self-hosted cloud deployment platform that can deploy and manage Docker applications through a TypeScript control plane.
 
+## v0.9 interactive demo
+
+Open [`docs/index.html`](docs/index.html) from a local checkout in a modern browser. Choose **Start Guided Demo** for a 37-second walkthrough of a GitHub deployment, monitoring, crash recovery and automatic rollback. You can skip or restart the tour at any time. It runs in a separate copy of the sample workspace.
+
+The public demo is a static HTML, CSS and JavaScript site. It works offline with no installation, build step, Node.js, Docker or PostgreSQL. Repositories, containers, terminal output and metrics are simulated in the browser. The demo never clones a repository, executes submitted code or calls the control plane. The GitHub links open the public project when you follow them.
+
+- **New deployment** builds a simulated app from a sample repository. **Applications** lets you stop, deploy, restart and delete apps, view logs or redeploy a new version.
+- **Monitoring** shows resource use across apps or for one app. Select a time range, toggle series in the legend and hover, tap or use the arrow keys to inspect samples.
+- **Reliability** lets you compare an unsuccessful readiness check before activation with a failure that triggers automatic rollback after activation. **Deployments** records each attempt and its logs.
+- **Architecture** explains the real v0.8 control plane. **Engineering results** reports a historical local integration run with **339 of 339 HTTP requests successful, 0 failures and 4.65 ms P95 latency**. Those numbers are independent of the simulated readings.
+
+Changes last only in the current tab. **Reset Demo** or reload to restore the three sample apps.
+
+### Preview locally
+
+1. Download and extract the repository or use an existing checkout.
+2. Open the `docs` folder and double-click `index.html`. On Windows you can also run `Start-Process .\docs\index.html` in PowerShell from the repository root.
+3. For an optional HTTP preview with Python 3, run `python -m http.server 8000 --bind 127.0.0.1 --directory docs` from the repository root and visit <http://127.0.0.1:8000/>. Stop the server with Ctrl+C.
+
+### Publish through GitHub Pages
+
+1. When ready to release, commit the demo files and push them to `main`. Confirm that `docs/index.html` and its sibling assets are present on GitHub.
+2. In the GitHub repository, open **Settings → Pages**. Under **Build and deployment**, set **Source** to **Deploy from a branch**.
+3. Choose **main** and **/docs**, then click **Save**. Only the contents of `docs/` belong on the public site. Keep local configuration and server files outside it.
+4. Wait for the Pages deployment to finish in **Actions**. Open **Settings → Pages → Visit site**. The default project URL for this repository is `https://manav21313.github.io/mini-cloud/`. Confirm that the tour runs and that refreshing the Monitoring page preserves the route.
+
+See [GitHub's publishing source instructions](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) for repository permissions and availability. The setup instructions below apply to the self-hosted platform.
+
 ## Current features
 
 - Deploy existing Docker images and manage multiple applications.

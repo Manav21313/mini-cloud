@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0c10">
+  <meta name="description" content="Explore MiniCloud deployments, resource monitoring and automatic rollback in a browser-only simulation.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>MiniCloud • Interactive Demo</title>
+  <link rel="icon" href="./logo.svg">
+  <link rel="stylesheet" href="./dashboard.css">
+  <script defer src="./simulation.js"></script>
+  <script defer src="./charts.js"></script>
+  <script defer src="./icons.js"></script>
+  <script defer src="./dashboard.js"></script>
+</head>
+<body>
+  <aside id="sidebar" aria-label="Workspace sidebar">
+    <a href="#overview" class="brand"><img src="./logo.svg" width="33" height="33" alt="">MiniCloud</a>
+    <button class="bare" id="drawer-close" data-action="sidebar" aria-label="Close navigation"></button>
+    <nav aria-label="Main"></nav>
+    <div class="sidebar-bottom">
+      <img class="scene" src="./infrastructure.svg" alt="">
+      <a id="github" href="https://github.com/Manav21313/mini-cloud" target="_blank" rel="noopener noreferrer">GitHub repository</a>
+      <div class="version">MiniCloud <span>v0.9</span></div>
+    </div>
+  </aside>
+  <div id="shade" data-action="sidebar"></div>
+  <div id="workspace">
+    <header>
+      <button class="bare" id="toggle" data-action="sidebar" aria-label="Toggle navigation" aria-controls="sidebar"></button>
+      <a class="mobile-brand" href="#overview"><img src="./logo.svg" width="24" height="24" alt="">MiniCloud</a>
+      <div class="crumb">Workspace <span id="crumb"></span></div>
+      <span class="mode"><i></i>Interactive Demo Mode</span>
+      <button class="bare" id="reset" data-action="reset" aria-label="Reset Demo">Reset Demo</button>
+    </header>
+    <main tabindex="-1"><noscript>Enable JavaScript to run the local simulation.</noscript></main>
+  </div>
+  <dialog aria-labelledby="dialog-title"></dialog>
+  <div role="status" id="notice" hidden></div>
+</body>
+</html>

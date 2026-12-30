@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 177" fill="none">
+  <defs>
+    <pattern width="36" height="20" id="grid" patternUnits="userSpaceOnUse">
+      <path d="M0 0l36 20M36 0L0 20" stroke="#5085d4" stroke-opacity=".32" stroke-width=".6"/>
+    </pattern>
+    <radialGradient id="fade"><stop offset=".4" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="m"><ellipse cx="120" cy="101" rx="166" ry="78" fill="url(#fade)"/></mask>
+    <linearGradient id="face"><stop stop-color="#122747"/><stop offset=".5" stop-color="#214c91"/><stop offset=".51" stop-color="#102344"/><stop offset="1" stop-color="#0b1529"/></linearGradient>
+    <linearGradient id="top" x2=".4" y2="1"><stop stop-color="#3158a4"/><stop offset="1" stop-color="#162646"/></linearGradient>
+    <filter id="glow" x="-100%" y="-150%" width="300%" height="400%"><feGaussianBlur stdDeviation="3"/></filter>
+    <g id="rack" stroke-linejoin="round">
+      <path d="M77 60v14l43 24 43-24V60" fill="url(#face)" stroke="#396bd2"/>
+      <path d="M77 60l43-24 43 24-43 24z" fill="url(#top)" stroke="#669aff"/>
+      <path d="M83 70l24 13m42-8 8-5" stroke="#4ebaff" stroke-width="2" filter="url(#glow)"/>
+      <path d="M83 70l24 13m42-8 8-5" stroke="#64caff" stroke-width="1.4"/>
+      <circle cx="114" cy="87" r="1.4" fill="#7dfcff"/>
+    </g>
+    <g id="point"><circle r="7" fill="#3173fc" filter="url(#glow)"/><circle r="2.6" fill="#7bc4ff"/></g>
+  </defs>
+  <g mask="url(#m)">
+    <path fill="url(#grid)" d="M0 0h240v177H0z"/>
+    <path d="M0 60l54 30 18-10 90 50 36-20 54 30M0 140l180-100M72 180l54-30-36-20m54-30 36-20 18 10 54-30" stroke="#397ff2"/>
+    <path d="M49 100l71-40 71 40-71 40z" fill="#102345" stroke="#295494"/>
+    <path d="M63 100l57-32 57 32-57 32z" fill="#1b3981" stroke="#5193fc"/>
+    <path d="M77 100l43-24 43 24-43 24z" fill="#286bff" filter="url(#glow)"/>
+  </g>
+  <use href="#point" x="54" y="90"/><use href="#point" x="36" y="120"/><use href="#point" x="198" y="110"/>
+  <use href="#rack" y="20"/><use href="#rack"/><use href="#rack" y="-20"/>
+  <path d="M104 40l16-9 16 9-16 9z" fill="#5597ff" stroke="#99cfff"/>
+  <path d="M104 40l16-9 16 9-16 9z" fill="#4280fe" filter="url(#glow)"/>
+</svg>
